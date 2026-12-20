@@ -30,7 +30,7 @@ interface ProjectRow {
   retention_days: number;
 }
 
-interface GoalRow {
+export interface GoalRow {
   id: string;
   kind: 'pageview' | 'event' | 'scroll' | 'engaged';
   match_value: string;
@@ -416,7 +416,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
   });
 }
 
-function goalPredicate(goal: GoalRow) {
+export function goalPredicate(goal: GoalRow) {
   const v = goal.match_value;
   if (goal.kind === 'event') {
     switch (goal.match_type) {

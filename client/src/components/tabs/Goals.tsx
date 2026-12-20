@@ -7,6 +7,7 @@ import { formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, Spinner, DataTable, StatCard } from '../ui';
 import { goalMatchLabel } from './Settings';
 import Attribution from './Attribution';
+import Correlation from './Correlation';
 
 /**
  * Dedicated Goals tab.
@@ -83,6 +84,7 @@ export default function Goals({ projectId, state, canEdit: _canEdit }: { project
       {report.loading && !report.data ? <Spinner /> : null}
 
       {goals.length > 0 && <Attribution projectId={projectId} state={state} goals={goals} />}
+      {goals.length > 0 && <Correlation projectId={projectId} state={state} goals={goals} />}
     </div>
   );
 }

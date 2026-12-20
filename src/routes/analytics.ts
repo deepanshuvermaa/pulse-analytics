@@ -23,6 +23,7 @@ import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
 import { interactions, scrollMap } from '../lib/interactions.js';
 import { activeUsers } from '../lib/active-users.js';
+import { correlation } from '../lib/correlation.js';
 import { formsOverview, formFieldReport } from '../lib/form-fields.js';
 import { attribution, ATTRIBUTION_DIMENSIONS, type AttributionDimension } from '../lib/attribution.js';
 import { eventProperties, eventPropertyBreakdown, PROP_KEY } from '../lib/event-props.js';
@@ -314,6 +315,18 @@ analytics.get('/:projectId/forms/fields', async (c) => {
   const data = await cached(keyFor('form-fields', { form }), await rangeCacheOpen(project.id, range), () =>
     formFieldReport(project.id, range, filters, form));
   return c.json({ ...meta(range, filters), form, data });
+});
+
+/** What goes with converting on a goal: pages, events, properties and traits before the conversion. */
+analytics.get('/:projectId/correlation', async (c) => {
+  const project = c.get('project');
+  const goalId = c.req.query('goalId') ?? '';
+  if (!/^[0-9a-f-]{36}$/i.test(goalId)) return c.json({ error: 'goalId query parameter is required' }, 400);
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('correlation', { goalId }), await rangeCacheOpen(project.id, range), () =>
+    correlation(project.id, range, filters, goalId));
+  if (!data) return c.json({ error: 'Goal not found' }, 404);
+  return c.json({ ...meta(range, filters), ...data });
 });
 
 /** Why a cohort fails to convert, without picking a specific exit page first. */

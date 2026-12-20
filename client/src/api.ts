@@ -144,6 +144,8 @@ export const api = {
   attribution: (id: string, q: Query = {}) => json(`/analytics/${id}/attribution${toQueryString(q)}`),
   formFields: (id: string, form: string, q: Query = {}) =>
     json(`/analytics/${id}/forms/fields${toQueryString({ ...q, form })}`),
+  correlation: (id: string, goalId: string, q: Query = {}) =>
+    json(`/analytics/${id}/correlation${toQueryString({ ...q, goalId })}`),
   sessions: (id: string, q: Query = {}) => json(`/analytics/${id}/sessions${toQueryString(q)}`),
   sessionTimeline: (id: string, sessionId: string) => json(`/analytics/${id}/sessions/${encodeURIComponent(sessionId)}`),
   scrollmap: (id: string, path: string, q: Query = {}) =>
