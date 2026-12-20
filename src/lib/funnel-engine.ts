@@ -107,11 +107,11 @@ function buildChain(projectId: string, range: DayRange, filters: Filters, steps:
     s0 AS (
       SELECT e.visitor_id, MIN(e.timestamp) AS t
       FROM events e
-      LEFT JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
+      JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
       WHERE e.project_id = ${projectId}
         AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
         AND ${stepPredicate(steps[0])}
-        AND (s.session_id IS NULL OR (${segment}))
+        AND ${segment}
       GROUP BY e.visitor_id
     )`;
 
@@ -127,6 +127,11 @@ function buildChain(projectId: string, range: DayRange, filters: Filters, steps:
         AND e.timestamp >= p.t
         AND e.timestamp <= (SELECT t FROM s0 WHERE s0.visitor_id = e.visitor_id) + ${windowExpr}
         AND ${stepPredicate(steps[i])}
+        AND EXISTS (
+          SELECT 1 FROM sessions fs
+          WHERE fs.project_id = ${projectId} AND fs.session_id = e.session_id
+            AND fs.is_bot = FALSE AND fs.pageview_count > 0
+        )
         ${strictOrder ? sql`AND NOT EXISTS (
           SELECT 1 FROM events mid
           WHERE mid.project_id = ${projectId}
@@ -239,6 +244,7 @@ async function funnelBreakdown(
       FROM sessions s
       WHERE s.project_id = ${projectId}
         AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
+        AND ${sessionConditions(filters)}
       ORDER BY s.visitor_id, s.started_at ASC
     )`;
 

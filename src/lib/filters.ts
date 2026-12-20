@@ -100,7 +100,7 @@ export function omitFilters(f: Filters, keys: Array<keyof Filters>): Filters {
  * Path matcher supporting a single trailing `*` wildcard, so `/blog/*` works
  * without exposing raw LIKE/regex injection surface.
  */
-function pathMatch(column: SQL, value: string): SQL {
+export function pathMatch(column: SQL, value: string): SQL {
   if (value.endsWith('*')) {
     const prefix = value.slice(0, -1);
     return sql`${column} LIKE ${prefix + '%'}`;
@@ -187,10 +187,12 @@ export function eventConditions(f: Filters, projectId: string): SQL {
     )`);
   }
 
-  parts.push(sql`NOT EXISTS (
-    SELECT 1 FROM sessions bs
-    WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
-      AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
+  // A missing session row is not a human visit. Zero-pageview and server-only
+  // sessions are never written to `sessions`, so "exclude bad rows" let them through.
+  parts.push(sql`EXISTS (
+    SELECT 1 FROM sessions hs
+    WHERE hs.project_id = e.project_id AND hs.session_id = e.session_id
+      AND hs.is_bot = FALSE AND hs.pageview_count > 0
   )`);
 
   return joinAnd(parts);

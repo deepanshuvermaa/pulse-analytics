@@ -98,10 +98,16 @@ export async function invalidateProjectConfig(projectId: string): Promise<void> 
 }
 
 /** Strip the query string down to the params that carry meaning. */
-function normalisePath(raw: string | null | undefined): string | null {
+export function normalisePath(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const value = raw.trim();
+  let value = raw.trim();
   if (!value) return null;
+  // A full URL must become its path. Prefixing a slash produced fake pages
+  // such as /https://example.com/pricing.
+  if (/^https?:\/\//i.test(value)) {
+    try { value = new URL(value).pathname || '/'; }
+    catch { return null; }
+  }
   const path = value.split('#')[0];
   const [base] = path.split('?');
   const clean = (base || '/').slice(0, 1024);
@@ -202,6 +208,7 @@ collect.post('/', async (c) => {
 
   let livePath: string | null = null;
   const queued: QueuedEvent[] = [];
+  const seenIds = new Set<string>();
 
   for (const item of batch) {
     const path = normalisePath(item.u);
@@ -244,6 +251,12 @@ collect.post('/', async (c) => {
       payload: item.props ?? null,
       timestamp: ts.toISOString(),
     };
+
+    // The same event id in one batch is a retry, even when the clock moved.
+    if (event.eventId) {
+      if (seenIds.has(event.eventId)) continue;
+      seenIds.add(event.eventId);
+    }
 
     queued.push(event);
     if (event.type === 'pageview' || livePath === null) livePath = path;
@@ -305,7 +318,10 @@ collect.post('/server', async (c) => {
     identityMode: 'persistent',
     timezone: project.timezone,
   });
-  const { sessionId } = await resolveSession(project.id, identity.visitorId);
+  // Server events must not open a session. A payment or webhook with no pageview
+  // would otherwise create a visit that reports then have to hide.
+  const sessionId = (await peekSession(project.id, identity.visitorId))
+    ?? `srv-${normaliseEventId(body.eventId) ?? 'unattributed'}`;
 
   const eventId = normaliseEventId(body.eventId) ?? derivedEventId([
     project.id, body.event, body.userId, body.path ?? '', ts.toISOString(), JSON.stringify(body.properties ?? null),

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const xaddCalls: unknown[][] = [];
 let failOnXadd = 0;
 let xaddCount = 0;
+let failGet = false;
 const redisStore = new Map<string, string>();
 
 vi.mock('../../db/index.js', () => ({
@@ -27,7 +28,10 @@ vi.mock('../../db/index.js', () => ({
 
 vi.mock('../redis.js', () => ({
   redis: {
-    get: async (key: string) => redisStore.get(key) ?? null,
+    get: async (key: string) => {
+      if (failGet) throw new Error('redis down');
+      return redisStore.get(key) ?? null;
+    },
     set: async (key: string, value: string) => {
       redisStore.set(key, value);
       return 'OK';
@@ -73,6 +77,11 @@ vi.mock('../redis.js', () => ({
   rateLimit: async () => true,
 }));
 
+vi.mock('../geo.js', () => ({
+  countryFromIp: () => null,
+  loadGeoTable: () => 0,
+}));
+
 vi.mock('../identity.js', async () => {
   const actual = await vi.importActual<typeof import('../identity.js')>('../identity.js');
   return {
@@ -92,6 +101,7 @@ describe('collector batch atomicity', () => {
     xaddCalls.length = 0;
     xaddCount = 0;
     failOnXadd = 0;
+    failGet = false;
     redisStore.clear();
   });
 
@@ -127,8 +137,7 @@ describe('collector batch atomicity', () => {
   });
 
   it('returns 503 when project lookup cannot reach Redis', async () => {
-    const redis = await import('../redis.js');
-    vi.spyOn(redis.redis, 'get').mockRejectedValueOnce(new Error('redis down'));
+    failGet = true;
     const { default: collect } = await import('../../routes/collect.js');
     const res = await collect.request('/', {
       method: 'POST',

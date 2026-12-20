@@ -12,7 +12,8 @@
 
 import { summary, pages, breakdown, performance, type Summary } from './reports.js';
 import { exitPages, frustrationByPage } from './insights.js';
-import { addDays, pctChange, toDayRange, type ResolvedRange } from './time.js';
+import { addDays, elapsedTodayWindows, pctChange, toDayRange, type ResolvedRange } from './time.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
 import { countChangeP, twoProportionP, isSignificant } from './stats.js';
 import { errorsInRange } from './errors-report.js';
 import type { Filters } from './filters.js';
@@ -68,8 +69,9 @@ export async function buildDigest(
   project: Project,
   range: ResolvedRange,
 ): Promise<Digest> {
+  await ensureFreshRollup(project);
   const [current, topPages, exits, sources, perf, frustration] = await Promise.all([
-    summary(project.id, range, EMPTY_FILTERS),
+    summary(project.id, range, EMPTY_FILTERS, range.tz),
     pages(project.id, range, EMPTY_FILTERS, 10),
     exitPages(project.id, range, EMPTY_FILTERS, 10),
     breakdown(project.id, range, EMPTY_FILTERS, 'source', 8),
@@ -77,13 +79,16 @@ export async function buildDigest(
     frustrationByPage(project.id, range, EMPTY_FILTERS, 10),
   ]);
 
-  const compareCurrent = range.compare?.completeDays && range.isOpen && range.fromDate < range.toDate
-    ? toDayRange(range.fromDate, addDays(range.toDate, -1), range.tz)
-    : range;
-  const currentForDelta = compareCurrent === range ? current : await summary(project.id, compareCurrent, EMPTY_FILTERS);
+  const elapsed = elapsedTodayWindows(range);
+  const compareCurrent = elapsed
+    ? elapsed.current
+    : range.compare?.completeDays && range.isOpen && range.fromDate < range.toDate
+      ? toDayRange(range.fromDate, addDays(range.toDate, -1), range.tz)
+      : range;
+  const currentForDelta = compareCurrent === range ? current : await summary(project.id, compareCurrent, EMPTY_FILTERS, range.tz);
 
   const previous: Summary | null = range.compare
-    ? await summary(project.id, range.compare, EMPTY_FILTERS)
+    ? await summary(project.id, elapsed ? elapsed.previous : range.compare, EMPTY_FILTERS, range.tz)
     : null;
 
   const errorReport = await errorsInRange(project.id, range, { includeResolved: false, limit: 5 });
@@ -100,7 +105,7 @@ export async function buildDigest(
         kind: 'win',
         code: 'traffic_up',
         headline: `Visitors are up ${visitorsChange}% versus the previous period.`,
-        detail: `${currentForDelta.visitors} visitors this period against ${previous.visitors} in the ${range.compare!.fromDate} to ${range.compare!.toDate} window.`,
+        detail: `${currentForDelta.visitors} visitors this period against ${previous.visitors} in the ${elapsed ? `${elapsed.previous.fromDate} elapsed window` : `${range.compare!.fromDate} to ${range.compare!.toDate} window`}.`,
         severity: 2,
         evidence: { current: currentForDelta.visitors, previous: previous.visitors, changePct: visitorsChange, p: trafficP },
       });
@@ -258,6 +263,12 @@ export async function buildDigest(
   if (current.sessions > 0 && current.sessions < T.minExitSessions) notes.push(`Only ${current.sessions} sessions in this period; findings are directional rather than conclusive.`);
   if (project.identityMode === 'cookieless') notes.push('Project uses cookieless identity, so returning-visitor and retention figures are not meaningful across days.');
   if (!previous) notes.push('No comparison period requested, so no trend direction is available. Pass compare=previous to get one.');
+  if (range.compare?.completeDays && range.isOpen && range.fromDate < range.toDate) {
+    notes.push('Percentage changes compare complete days only, so a partial today is not set against a full previous period.');
+  }
+  if (elapsed) {
+    notes.push('Percentage changes compare today so far with the same elapsed hours of yesterday.');
+  }
 
   return {
     project: { id: project.id, name: project.name, domain: project.domain, timezone: range.tz },

@@ -74,7 +74,7 @@ export async function exitPages(
       FROM events e
       JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
       WHERE e.project_id = ${projectId} AND e.type = 'pageview' AND e.path IS NOT NULL
-        AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+        AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
         AND ${sessionConditions(filters)}
       GROUP BY e.path
     )
@@ -137,7 +137,6 @@ export async function flow(
     SELECT session_id,
            ARRAY_AGG(path ORDER BY step) AS paths
     FROM pv
-    WHERE step <= ${depth + 1}
     GROUP BY session_id
   `);
 
@@ -476,6 +475,11 @@ export async function retention(
       FROM visitor_profiles vp
       WHERE vp.project_id = ${projectId}
         AND vp.first_seen_at >= ${range.fromIso}::timestamptz AND vp.first_seen_at < ${range.toIso}::timestamptz
+        AND EXISTS (
+          SELECT 1 FROM sessions hs
+          WHERE hs.project_id = vp.project_id AND hs.visitor_id = vp.visitor_id
+            AND hs.is_bot = FALSE AND hs.pageview_count > 0
+        )
     ),
     activity AS (
       SELECT dv.visitor_id, date_trunc(${unit}, dv.day::timestamp)::date AS active_start
@@ -590,13 +594,19 @@ export async function formAbandonment(projectId: string, range: DayRange, limit 
   `);
 
   const [rates] = await query(sql`
-    SELECT COUNT(DISTINCT e.session_id) FILTER (WHERE e.type = 'form_start')  AS starts,
-           COUNT(DISTINCT e.session_id) FILTER (WHERE e.type = 'form_submit') AS submits
-    FROM events e
-    WHERE e.project_id = ${projectId}
-      AND e.type IN ('form_start', 'form_submit')
-      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
-      AND ${eventConditions(filters, projectId)}
+    SELECT COUNT(*) FILTER (WHERE start_at IS NOT NULL) AS starts,
+           COUNT(*) FILTER (WHERE start_at IS NOT NULL AND submit_at > start_at) AS submits
+    FROM (
+      SELECT e.session_id,
+             MIN(e.timestamp) FILTER (WHERE e.type = 'form_start') AS start_at,
+             MIN(e.timestamp) FILTER (WHERE e.type = 'form_submit') AS submit_at
+      FROM events e
+      WHERE e.project_id = ${projectId}
+        AND e.type IN ('form_start', 'form_submit')
+        AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+        AND ${eventConditions(filters, projectId)}
+      GROUP BY e.session_id
+    ) forms
   `);
 
   const starts = num(rates?.starts);

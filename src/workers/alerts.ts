@@ -14,6 +14,7 @@ import { assertPublicHttpUrl } from '../lib/ssrf.js';
 import { countChangeP, twoProportionP, isSignificant } from '../lib/stats.js';
 import { sendMail, mailConfigured } from '../lib/mail.js';
 import { runDataQualityCheck } from '../lib/data-quality.js';
+import { ensureFreshRollup } from './rollup.js';
 
 const REFIRE_COOLDOWN_HOURS = 6;
 
@@ -21,6 +22,7 @@ interface AlertRow {
   id: string;
   project_id: string;
   project_name: string;
+  timezone: string;
   name: string;
   kind: string;
   threshold: number;
@@ -51,6 +53,7 @@ async function windowFor(projectId: string, fromHoursAgo: number, toHoursAgo: nu
     WHERE s.project_id = ${projectId}
       AND s.started_at >= NOW() - ${sql.raw(`interval '${fromHoursAgo} hours'`)}
       AND s.started_at <  NOW() - ${sql.raw(`interval '${toHoursAgo} hours'`)}
+      AND s.is_bot = FALSE AND s.pageview_count > 0
   `)) as unknown as Array<Record<string, unknown>>;
 
   const r = rows[0];
@@ -170,7 +173,7 @@ async function notify(alert: AlertRow, trip: Trip): Promise<boolean> {
 
 export async function runAlertPass(): Promise<void> {
   const alerts = (await db.execute(sql`
-    SELECT a.id::text, a.project_id, p.name AS project_name, a.name, a.kind,
+    SELECT a.id::text, a.project_id, p.name AS project_name, p.timezone, a.name, a.kind,
            a.threshold, a.webhook_url, a.email, a.last_fired_at
     FROM alerts a
     JOIN projects p ON p.id = a.project_id
@@ -185,6 +188,7 @@ export async function runAlertPass(): Promise<void> {
     try {
       let windows = cache.get(alert.project_id);
       if (!windows) {
+        await ensureFreshRollup({ id: alert.project_id, timezone: alert.timezone });
         const [current, previous, lastRows] = await Promise.all([
           windowFor(alert.project_id, 24, 0),
           windowFor(alert.project_id, 48, 24),

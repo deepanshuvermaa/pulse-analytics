@@ -45,9 +45,13 @@ export async function errorsInRange(
     FROM events e
     WHERE e.project_id = ${projectId} AND e.type = 'js_error'
       AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND EXISTS (
+        SELECT 1 FROM sessions hs
+        WHERE hs.project_id = e.project_id AND hs.session_id = e.session_id
+          AND hs.is_bot = FALSE AND hs.pageview_count > 0
+      )
     GROUP BY 1, 2, 3, 4
     ORDER BY count DESC
-    LIMIT ${limit}
   `)) as unknown as Array<Record<string, unknown>>;
 
   const meta = (await db.execute(sql`
@@ -55,12 +59,12 @@ export async function errorsInRange(
   `)) as unknown as Array<{ fingerprint: string; resolved: boolean }>;
   const resolvedByFp = new Map(meta.map((m) => [m.fingerprint, m.resolved]));
 
-  const errors: ErrorGroupRow[] = [];
+  const matched: ErrorGroupRow[] = [];
   for (const r of rows) {
     const fingerprint = errorFingerprint(String(r.message ?? 'Unknown error'), r.source ? String(r.source) : undefined, r.line == null ? undefined : Number(r.line));
     const resolved = resolvedByFp.get(fingerprint) ?? false;
     if (!includeResolved && resolved) continue;
-    errors.push({
+    matched.push({
       fingerprint,
       message: String(r.message ?? 'Unknown error'),
       source: r.source == null ? null : String(r.source),
@@ -76,9 +80,10 @@ export async function errorsInRange(
     });
   }
 
+  const errors = matched.slice(0, limit);
   return {
-    total: errors.reduce((n, e) => n + e.count, 0),
-    groups: errors.length,
+    total: matched.reduce((n, e) => n + e.count, 0),
+    groups: matched.length,
     errors,
   };
 }

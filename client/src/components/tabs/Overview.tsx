@@ -22,6 +22,9 @@ export default function Overview({ projectId, state, identityMode }: { projectId
   const series = overview.data?.series ?? [];
   const granularity = overview.data?.range?.granularity ?? 'day';
   const comparing = !!overview.data?.range?.compare;
+  const changeHint = overview.data?.stats?.compared
+    ? 'Change compares complete days, or the same elapsed hours when the range is today'
+    : undefined;
 
   const maxSource = Math.max(1, ...(audience.data?.sources ?? []).map((s: any) => s.visitors));
   const maxPage = Math.max(1, ...(pages.data?.data ?? []).map((p: any) => p.views));
@@ -35,7 +38,7 @@ export default function Overview({ projectId, state, identityMode }: { projectId
           value={stats?.visitors ?? 0}
           change={comparing ? change.visitors : undefined}
           loading={overview.loading && !stats}
-          hint={identityMode !== 'persistent' ? 'Cookieless ids rotate each local day' : undefined}
+          hint={changeHint ?? (identityMode !== 'persistent' ? 'Cookieless ids rotate each local day' : undefined)}
         />
         <StatCard label="Pageviews" value={stats?.pageviews ?? 0} change={comparing ? change.pageviews : undefined} loading={overview.loading && !stats} />
         <StatCard label="Sessions" value={stats?.sessions ?? 0} change={comparing ? change.sessions : undefined} loading={overview.loading && !stats} />

@@ -398,7 +398,13 @@ export function Retention({ projectId, state }: { projectId: string; state: Quer
         {retention.loading && !retention.data ? (
           <Spinner />
         ) : !cohorts.length ? (
-          <EmptyState icon={Users} title="Not enough history for cohorts" hint="Cohorts need visitors first seen inside the selected range." />
+          <EmptyState
+            icon={Users}
+            title={retention.data?.measurable === false ? 'Retention is not measurable' : 'Not enough history for cohorts'}
+            hint={retention.data?.measurable === false
+              ? (retention.data?.reason || 'Cookieless visitor ids rotate every day.')
+              : 'Cohorts need visitors first seen inside the selected range.'}
+          />
         ) : (
           <div className="overflow-x-auto p-4">
             <table className="text-xs border-separate" style={{ borderSpacing: '3px' }}>

@@ -18,16 +18,16 @@ export default function Goals({ projectId, state, canEdit: _canEdit }: { project
   if (list.error) return <ErrorNote message={list.error} onRetry={list.reload} />;
 
   const goals = list.data?.goals ?? [];
-  const totalConversions = (report.data?.goals ?? []).reduce((s: number, g: any) => s + (g.conversions || 0), 0);
+  const totalConversions = report.data?.convertedSessions ?? 0;
   const totalValue = (report.data?.goals ?? []).reduce((s: number, g: any) => s + (g.value || 0), 0);
   const totalSessions = report.data?.totalSessions ?? 0;
-  const overallRate = totalSessions ? Math.round((totalConversions / totalSessions) * 1000) / 10 : 0;
+  const overallRate = report.data?.conversionRate ?? 0;
 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Active goals" value={goals.length} />
-        <StatCard label="Conversions" value={totalConversions} hint={`Across ${formatNumber(totalSessions)} sessions`} />
+        <StatCard label="Conversions" value={totalConversions} hint={`Sessions that hit any goal, across ${formatNumber(totalSessions)} sessions`} />
         <StatCard label="Conversion rate" value={overallRate} suffix="%" />
         <StatCard label="Goal value" value={totalValue} hint="Sum of values assigned to conversions" />
       </div>

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   resolveRange, todayIn, dayStart, addDays, addMonths, daysBetween,
   autoGranularity, bucketKeys, densify, pctChange, startOfIsoWeek,
-  normalizeTimezone, zonedToUtc, bucketKeyOf,
+  normalizeTimezone, zonedToUtc, bucketKeyOf, elapsedTodayWindows, localHourKey, coversWholeDays,
 } from '../time.js';
 
 /** Fixed instant: 2024-03-15T18:30:00Z → 2024-03-16 00:00 IST. */
@@ -160,6 +160,19 @@ describe('comparison periods', () => {
   it('omits the comparison when not requested', () => {
     expect(resolveRange({ preset: 'last_7d' }, IST, NOW).compare).toBeNull();
   });
+
+  it('compares today with the same elapsed slice of yesterday', () => {
+    const now = new Date('2024-03-16T06:30:00.000Z'); // 12:00 IST
+    const range = resolveRange({ preset: 'today', compare: 'previous' }, IST, now);
+    const windows = elapsedTodayWindows(range, now);
+    expect(windows).not.toBeNull();
+    expect(windows!.current.fromIso).toBe(dayStart('2024-03-16', IST).toISOString());
+    expect(windows!.current.toIso).toBe(now.toISOString());
+    expect(windows!.previous.fromIso).toBe(dayStart('2024-03-15', IST).toISOString());
+    expect(windows!.previous.toIso).toBe(new Date(dayStart('2024-03-15', IST).getTime() + 12 * 3600_000).toISOString());
+    expect(coversWholeDays(windows!.previous, IST)).toBe(false);
+    expect(coversWholeDays(range, IST)).toBe(true);
+  });
 });
 
 describe('granularity and dense series', () => {
@@ -173,6 +186,21 @@ describe('granularity and dense series', () => {
 
   it('honours an explicit granularity override', () => {
     expect(resolveRange({ preset: 'last_7d', granularity: 'hour' }, 'UTC', NOW).granularity).toBe('hour');
+  });
+
+  it('keys hourly buckets in the project timezone, including half-hour offsets', () => {
+    const r = resolveRange({ preset: 'today' }, 'Asia/Kolkata', new Date('2024-03-16T06:30:00.000Z'));
+    const keys = bucketKeys(r, 'hour', 'Asia/Kolkata');
+    expect(keys[0]).toBe('2024-03-16T00:00:00');
+    expect(keys).toContain('2024-03-16T12:00:00');
+    expect(localHourKey(new Date('2024-03-16T06:30:00.000Z'), 'Asia/Kolkata')).toBe('2024-03-16T12:00:00');
+  });
+
+  it('emits each local hour once when clocks fall back', () => {
+    const r = resolveRange({ from: '2024-11-03', to: '2024-11-03' }, 'America/New_York', new Date('2024-11-03T18:00:00.000Z'));
+    const keys = bucketKeys(r, 'hour', 'America/New_York');
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.filter((k) => k === '2024-11-03T01:00:00')).toHaveLength(1);
   });
 
   it('emits one bucket per day with no gaps', () => {

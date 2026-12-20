@@ -8,7 +8,7 @@ import { requireProject } from '../middleware/project.js';
 import { resolveRange } from '../lib/time.js';
 import { parseFilters, sessionConditions } from '../lib/filters.js';
 import { invalidateProject } from '../lib/cache.js';
-import { requestRebuild } from '../workers/rollup.js';
+import { requestRebuild, ensureFreshRollup } from '../workers/rollup.js';
 import type { AppEnv } from '../lib/types.js';
 
 /** Hono types path params as optional on untyped routers; this narrows safely. */
@@ -20,6 +20,14 @@ const router = new Hono<AppEnv>();
 router.use('*', authMiddleware);
 router.use('/:projectId/*', requireProject('viewer'));
 router.use('/:projectId', requireProject('viewer'));
+router.use('/:projectId/*', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
+router.use('/:projectId', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
 
 const goalSchema = z.object({
   name: z.string().min(1).max(120),
@@ -42,6 +50,10 @@ router.post('/:projectId', requireProject('member'), async (c) => {
   const project = c.get('project');
   const body = goalSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  if (body.data.matchType === 'regex') {
+    try { new RegExp(body.data.matchValue); }
+    catch { return c.json({ error: 'Goal pattern is not a valid regular expression' }, 400); }
+  }
 
   const [goal] = await db.insert(goals).values({
     projectId: project.id,
@@ -84,7 +96,9 @@ router.get('/:projectId/report', async (c) => {
   const defined = await db.query.goals.findMany({ where: eq(goals.projectId, project.id) });
 
   const [totals] = (await db.execute(sql`
-    SELECT COUNT(*) AS sessions, COUNT(DISTINCT s.visitor_id) AS visitors
+    SELECT COUNT(*) AS sessions,
+           COUNT(DISTINCT s.visitor_id) AS visitors,
+           COUNT(*) FILTER (WHERE s.converted) AS converted_sessions
     FROM sessions s
     WHERE s.project_id = ${project.id}
       AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
@@ -92,6 +106,7 @@ router.get('/:projectId/report', async (c) => {
   `)) as unknown as Array<Record<string, unknown>>;
 
   const totalSessions = Number(totals?.sessions ?? 0);
+  const convertedSessions = Number(totals?.converted_sessions ?? 0);
 
   const rows = (await db.execute(sql`
     SELECT g.id::text AS goal_id,
@@ -112,6 +127,8 @@ router.get('/:projectId/report', async (c) => {
   return c.json({
     range: { from: range.fromDate, to: range.toDate, timezone: range.tz },
     totalSessions,
+    convertedSessions,
+    conversionRate: totalSessions ? Math.round((convertedSessions / totalSessions) * 1000) / 10 : 0,
     goals: defined.map((g) => {
       const row = byGoal.get(g.id);
       const conversions = Number(row?.conversions ?? 0);

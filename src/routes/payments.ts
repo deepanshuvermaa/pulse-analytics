@@ -9,6 +9,7 @@ import { requireProject } from '../middleware/project.js';
 import { enqueue } from '../lib/queue.js';
 import { derivedEventId, normaliseEventId } from '../lib/event-id.js';
 import { resolveVisitor, peekSession } from '../lib/identity.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
 import type { AppEnv } from '../lib/types.js';
 
 const router = new Hono<AppEnv>();
@@ -50,6 +51,7 @@ router.post('/ingest', async (c) => {
     const [last] = open ? [{ session_id: open }] : ((await db.execute(sql`
       SELECT session_id FROM sessions
       WHERE project_id = ${project.id} AND visitor_id = ${identity.visitorId}
+        AND is_bot = FALSE AND pageview_count > 0
       ORDER BY started_at DESC LIMIT 1
     `)) as unknown as Array<{ session_id: string }>);
     await enqueue({
@@ -93,6 +95,14 @@ router.post('/ingest', async (c) => {
 router.use('*', authMiddleware);
 router.use('/:projectId', requireProject('viewer'));
 router.use('/:projectId/*', requireProject('viewer'));
+router.use('/:projectId/*', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
+router.use('/:projectId', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
 
 function requiredParam(c: { req: { param(key: string): string | undefined } }, key: string): string {
   return c.req.param(key) ?? '';
@@ -104,13 +114,20 @@ router.get('/:projectId/overview', async (c) => {
   const range = resolveRange({ preset: q('preset'), from: q('from'), to: q('to') }, project.timezone);
 
   const rows = (await db.execute(sql`
-    SELECT COALESCE(SUM((payload->>'amount')::double precision), 0) AS revenue,
+    SELECT COALESCE(SUM(CASE
+             WHEN (e.payload->>'amount') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN (e.payload->>'amount')::double precision ELSE 0 END), 0) AS revenue,
            COUNT(*)::bigint AS conversions
-    FROM events
-    WHERE project_id = ${project.id}
-      AND type = 'custom'
-      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
-      AND payload ? 'amount'
+    FROM events e
+    WHERE e.project_id = ${project.id}
+      AND e.type = 'custom'
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND e.payload ? 'amount'
+      AND NOT EXISTS (
+        SELECT 1 FROM sessions bs
+        WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
+          AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
+      )
   `)) as unknown as Array<{ revenue: number; conversions: string }> ;
 
   const revenue = Number(rows?.[0]?.revenue ?? 0);
@@ -124,12 +141,19 @@ router.get('/:projectId/timeseries', async (c) => {
   const range = resolveRange({ preset: q('preset'), from: q('from'), to: q('to') }, project.timezone);
 
   const rows = (await db.execute(sql`
-    SELECT to_char(timestamp AT TIME ZONE ${project.timezone}, 'YYYY-MM-DD') AS day,
-           COALESCE(SUM((payload->>'amount')::double precision), 0) AS revenue,
+    SELECT to_char(e.timestamp AT TIME ZONE ${project.timezone}, 'YYYY-MM-DD') AS day,
+           COALESCE(SUM(CASE
+             WHEN (e.payload->>'amount') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN (e.payload->>'amount')::double precision ELSE 0 END), 0) AS revenue,
            COUNT(*)::bigint AS conversions
-    FROM events
-    WHERE project_id = ${project.id} AND type = 'custom' AND payload ? 'amount'
-      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+    FROM events e
+    WHERE e.project_id = ${project.id} AND e.type = 'custom' AND e.payload ? 'amount'
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND NOT EXISTS (
+        SELECT 1 FROM sessions bs
+        WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
+          AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
+      )
     GROUP BY 1 ORDER BY 1
   `)) as unknown as Array<{ day: string; revenue: number; conversions: string }>;
 
@@ -143,14 +167,18 @@ router.get('/:projectId/channels', async (c) => {
 
   const rows = (await db.execute(sql`
     SELECT COALESCE(s.channel, 'Unknown') AS channel,
-           COALESCE(SUM((e.payload->>'amount')::double precision), 0) AS revenue,
-           COUNT(*)::int AS sessions
+           COALESCE(SUM(CASE
+             WHEN (e.payload->>'amount') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN (e.payload->>'amount')::double precision ELSE 0 END), 0) AS revenue,
+           COUNT(*)::int AS payments,
+           COUNT(DISTINCT e.session_id) FILTER (WHERE s.session_id IS NOT NULL)::int AS sessions
     FROM events e
     LEFT JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id
     WHERE e.project_id = ${project.id} AND e.type = 'custom' AND e.payload ? 'amount'
       AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND (s.session_id IS NULL OR (s.is_bot = FALSE AND s.pageview_count > 0))
     GROUP BY 1 ORDER BY revenue DESC LIMIT 100
-  `)) as unknown as Array<{ channel: string; revenue: number; sessions: number }>;
+  `)) as unknown as Array<{ channel: string; revenue: number; payments: number; sessions: number }>;
 
   return c.json({ range: { from: range.fromDate, to: range.toDate }, channels: rows });
 });

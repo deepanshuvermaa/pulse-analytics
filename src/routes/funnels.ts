@@ -9,6 +9,7 @@ import { resolveRange } from '../lib/time.js';
 import { parseFilters, filterFingerprint } from '../lib/filters.js';
 import { cacheKey, cached, invalidateProject } from '../lib/cache.js';
 import { computeFunnel, MAX_FUNNEL_STEPS, FUNNEL_BREAKDOWNS } from '../lib/funnel-engine.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
 import type { AppEnv } from '../lib/types.js';
 
 /** Hono types path params as optional on untyped routers; this narrows safely. */
@@ -20,6 +21,14 @@ const router = new Hono<AppEnv>();
 router.use('*', authMiddleware);
 router.use('/:projectId', requireProject('viewer'));
 router.use('/:projectId/*', requireProject('viewer'));
+router.use('/:projectId/*', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
+router.use('/:projectId', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
 
 const stepSchema = z.object({
   kind: z.enum(['pageview', 'event']),
@@ -48,6 +57,12 @@ router.post('/:projectId', requireProject('member'), async (c) => {
   const project = c.get('project');
   const body = funnelSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  for (const step of body.data.steps) {
+    if (step.matchType === 'regex') {
+      try { new RegExp(step.value); }
+      catch { return c.json({ error: 'Funnel step pattern is not a valid regular expression' }, 400); }
+    }
+  }
 
   const [funnel] = await db.insert(funnels).values({
     projectId: project.id,
@@ -65,6 +80,12 @@ router.patch('/:projectId/:funnelId', requireProject('member'), async (c) => {
   const project = c.get('project');
   const body = funnelSchema.partial().safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.flatten() }, 400);
+  for (const step of body.data.steps ?? []) {
+    if (step.matchType === 'regex') {
+      try { new RegExp(step.value); }
+      catch { return c.json({ error: 'Funnel step pattern is not a valid regular expression' }, 400); }
+    }
+  }
 
   const [updated] = await db.update(funnels)
     .set(body.data)

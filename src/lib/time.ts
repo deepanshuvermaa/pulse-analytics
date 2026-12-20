@@ -124,6 +124,16 @@ export function todayIn(tz: string, now = new Date()): string {
   return toDayString(now, tz);
 }
 
+/** Local hour key `YYYY-MM-DDTHH:00:00` in `tz`, matching the hourly SQL bucket. */
+export function localHourKey(instant: Date, tz: string): string {
+  const map: Record<string, string> = {};
+  for (const p of formatter(tz).formatToParts(instant)) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return `${map.year}-${map.month}-${map.day}T${hour}:00:00`;
+}
+
 /** Start-of-day UTC instant for a YYYY-MM-DD in `tz`. */
 export function dayStart(day: string, tz: string): Date {
   const [y, m, d] = day.split('-').map(Number);
@@ -241,6 +251,46 @@ export function autoGranularity(days: number): Granularity {
   if (days <= 92) return 'day';
   if (days <= 400) return 'week';
   return 'month';
+}
+
+/**
+ * When the selected range is only the still-open local day, compare the elapsed
+ * part of today with the same elapsed part of yesterday. A partial morning set
+ * against a full yesterday reads as a traffic collapse that did not happen.
+ */
+export function elapsedTodayWindows(
+  range: ResolvedRange,
+  now = new Date(),
+): { current: DayRange; previous: DayRange } | null {
+  if (!range.isOpen || range.fromDate !== range.toDate) return null;
+  const today = todayIn(range.tz, now);
+  if (range.fromDate !== today) return null;
+
+  const start = dayStart(today, range.tz);
+  const elapsedMs = Math.max(0, now.getTime() - start.getTime());
+  const currentEnd = now.getTime() < range.to.getTime() ? now : range.to;
+  const previousDay = addDays(today, -1);
+  const previousStart = dayStart(previousDay, range.tz);
+  const previousEnd = new Date(previousStart.getTime() + elapsedMs);
+
+  return {
+    current: {
+      ...toDayRange(today, today, range.tz),
+      to: currentEnd,
+      toIso: currentEnd.toISOString(),
+    },
+    previous: {
+      ...toDayRange(previousDay, previousDay, range.tz),
+      to: previousEnd,
+      toIso: previousEnd.toISOString(),
+    },
+  };
+}
+
+/** True when the range is exactly the named local days, not a clipped slice of them. */
+export function coversWholeDays(range: DayRange, tz: string): boolean {
+  return range.from.getTime() === dayStart(range.fromDate, tz).getTime()
+    && range.to.getTime() === dayEndExclusive(range.toDate, tz).getTime();
 }
 
 export function toDayRange(fromDate: string, toDate: string, tz: string): DayRange {
@@ -362,8 +412,15 @@ export function bucketKeys(range: DayRange, granularity: Granularity, tz: string
   const keys: string[] = [];
 
   if (granularity === 'hour') {
+    // Keys are project-local hours. UTC slices put Asia/Kolkata traffic on the
+    // wrong hour, and :30 offsets never lined up with the chart at all.
+    // Clocks falling back repeat a local hour. One chart point per local hour.
+    const seen = new Set<string>();
     for (let t = range.from.getTime(); t < range.to.getTime(); t += 3600000) {
-      keys.push(new Date(t).toISOString().slice(0, 13) + ':00:00');
+      const key = localHourKey(new Date(t), tz);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
     }
     return keys;
   }

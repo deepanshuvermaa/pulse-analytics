@@ -19,10 +19,16 @@ import type { AppEnv, Project } from '../lib/types.js';
 import { buildExport, exportToMarkdown } from '../lib/ai-export.js';
 import { errorsInRange } from '../lib/errors-report.js';
 import { invalidateProject } from '../lib/cache.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
+import { eventConditions } from '../lib/filters.js';
 
 const analytics = new Hono<AppEnv>();
 analytics.use('*', authMiddleware);
 analytics.use('/:projectId/*', requireProject('viewer'));
+analytics.use('/:projectId/*', async (c, next) => {
+  await ensureFreshRollup(c.get('project'));
+  await next();
+});
 
 /** Parse range + filters once per request and derive a cache key from both. */
 function context(c: { req: { query(k: string): string | undefined } }, project: Project) {
@@ -295,19 +301,21 @@ analytics.get('/:projectId/heatmap', async (c) => {
     project.timezone,
   );
   const sampleSize = Math.min(Number(q('sample')) || 5000, 20_000);
+  const filters = parseFilters(q);
 
   const rows = (await db.execute(sql`
-    SELECT (payload->>'dx')::float AS dx,
-           (payload->>'dy')::float AS dy,
-           (payload->>'vw')::float AS vw,
-           (payload->>'vh')::float AS vh,
-           (payload->>'dh')::float AS dh,
-           (payload->>'dw')::float AS dw
-    FROM events
-    WHERE project_id = ${project.id}
-      AND type = 'click'
-      AND path = ${path}
-      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+    SELECT (e.payload->>'dx')::float AS dx,
+           (e.payload->>'dy')::float AS dy,
+           (e.payload->>'vw')::float AS vw,
+           (e.payload->>'vh')::float AS vh,
+           (e.payload->>'dh')::float AS dh,
+           (e.payload->>'dw')::float AS dw
+    FROM events e
+    WHERE e.project_id = ${project.id}
+      AND e.type = 'click'
+      AND e.path = ${path}
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND ${eventConditions({ ...filters, path: undefined }, project.id)}
     ORDER BY RANDOM()
     LIMIT ${sampleSize}
   `)) as unknown as Array<Record<string, unknown>>;
@@ -316,14 +324,17 @@ analytics.get('/:projectId/heatmap', async (c) => {
     .map((r) => {
       const dx = Number(r.dx ?? 0);
       const dy = Number(r.dy ?? 0);
-      const width = Math.max(Number(r.dw ?? 0), Number(r.vw ?? 0), 1);
-      const height = Math.max(Number(r.dh ?? 0), Number(r.vh ?? 0), 1);
+      const width = Number(r.dw ?? 0);
+      const height = Number(r.dh ?? 0);
+      // Document size is required. Falling back to the viewport pins every
+      // click below the first screen to the bottom edge.
+      if (!(width > 0) || !(height > 0)) return null;
       return {
         x: Math.max(0, Math.min(1, dx / width)),
         y: Math.max(0, Math.min(1, dy / height)),
       };
     })
-    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+    .filter((p): p is { x: number; y: number } => !!p && Number.isFinite(p.x) && Number.isFinite(p.y));
 
   return c.json({
     range: { from: range.fromDate, to: range.toDate },
@@ -339,10 +350,15 @@ analytics.get('/:projectId/live', async (c) => {
 
   // Last 30 minutes of pageviews, minute by minute.
   const minutes = (await db.execute(sql`
-    SELECT date_trunc('minute', timestamp) AS bucket, COUNT(*) AS pageviews
-    FROM events
-    WHERE project_id = ${project.id} AND type = 'pageview'
-      AND timestamp >= NOW() - interval '30 minutes'
+    SELECT date_trunc('minute', e.timestamp) AS bucket, COUNT(*) AS pageviews
+    FROM events e
+    WHERE e.project_id = ${project.id} AND e.type = 'pageview'
+      AND e.timestamp >= NOW() - interval '30 minutes'
+      AND EXISTS (
+        SELECT 1 FROM sessions hs
+        WHERE hs.project_id = e.project_id AND hs.session_id = e.session_id
+          AND hs.is_bot = FALSE AND hs.pageview_count > 0
+      )
     GROUP BY 1 ORDER BY 1
   `)) as unknown as Array<Record<string, unknown>>;
 

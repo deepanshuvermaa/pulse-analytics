@@ -13,8 +13,8 @@
 
 import { db } from '../db/index.js';
 import { sql, type SQL } from 'drizzle-orm';
-import { canUseRollups, sessionConditions, eventConditions, type Filters } from './filters.js';
-import { addDays, densify, pctChange, toDayRange, type DayRange, type Granularity, type ResolvedRange } from './time.js';
+import { canUseRollups, sessionConditions, eventConditions, pathMatch, type Filters } from './filters.js';
+import { addDays, coversWholeDays, densify, elapsedTodayWindows, pctChange, toDayRange, type DayRange, type Granularity, type ResolvedRange } from './time.js';
 
 type Row = Record<string, unknown>;
 
@@ -77,8 +77,10 @@ function derive(raw: Omit<Summary, 'bounceRate' | 'engagementRate' | 'avgSession
   };
 }
 
-export async function summary(projectId: string, range: DayRange, filters: Filters): Promise<Summary> {
-  if (canUseRollups(filters)) {
+export async function summary(projectId: string, range: DayRange, filters: Filters, tz?: string): Promise<Summary> {
+  // Daily rollups are whole local days. A clipped "today so far" window must
+  // read sessions, or a partial morning is compared with a full yesterday.
+  if (canUseRollups(filters) && (!tz || coversWholeDays(range, tz))) {
     const [totals] = await query(sql`
       SELECT
         COALESCE(SUM(pageviews), 0)          AS pageviews,
@@ -149,9 +151,11 @@ export async function summary(projectId: string, range: DayRange, filters: Filte
     const [pv] = await query(sql`
       SELECT COUNT(*) AS pageviews
       FROM events e
+      JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id
       WHERE e.project_id = ${projectId} AND e.type = 'pageview'
-        AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
-        AND ${eventConditions(filters, projectId)}
+        AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
+        AND ${pathMatch(sql`e.path`, filters.path)}
+        AND ${sessionConditions(filters)}
     `);
     pageviews = num(pv?.pageviews);
   }
@@ -173,20 +177,31 @@ export async function summary(projectId: string, range: DayRange, filters: Filte
 
 /** Summary plus the comparison period and per-metric percentage deltas. */
 export async function summaryWithComparison(projectId: string, range: ResolvedRange, filters: Filters) {
-  const current = await summary(projectId, range, filters);
+  const current = await summary(projectId, range, filters, range.tz);
   if (!range.compare) return { current, previous: null, change: null };
 
   // Period deltas use complete days when the selected range still includes today.
-  const compareCurrent = range.compare.completeDays && range.isOpen && range.fromDate < range.toDate
-    ? toDayRange(range.fromDate, addDays(range.toDate, -1), range.tz)
-    : range;
-  const currentForDelta = compareCurrent === range ? current : await summary(projectId, compareCurrent, filters);
-  const previous = await summary(projectId, range.compare, filters);
+  // A today-only range is compared with the same elapsed slice of yesterday.
+  const elapsed = elapsedTodayWindows(range);
+  const compareCurrent = elapsed
+    ? elapsed.current
+    : range.compare.completeDays && range.isOpen && range.fromDate < range.toDate
+      ? toDayRange(range.fromDate, addDays(range.toDate, -1), range.tz)
+      : range;
+  const currentForDelta = compareCurrent === range ? current : await summary(projectId, compareCurrent, filters, range.tz);
+  const previous = await summary(projectId, elapsed ? elapsed.previous : range.compare, filters, range.tz);
   const change: Record<string, number | null> = {};
   for (const key of Object.keys(currentForDelta) as Array<keyof Summary>) {
     change[key] = pctChange(currentForDelta[key], previous[key]);
   }
-  return { current, previous, change, compared: compareCurrent === range ? null : { from: compareCurrent.fromDate, to: compareCurrent.toDate } };
+  return {
+    current,
+    previous,
+    change,
+    compared: elapsed
+      ? { from: elapsed.previous.fromDate, to: elapsed.previous.toDate }
+      : compareCurrent === range ? null : { from: compareCurrent.fromDate, to: compareCurrent.toDate },
+  };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -227,7 +242,7 @@ export async function timeseries(
     ? sql`(
         SELECT COUNT(*) FROM events e
         WHERE e.project_id = s.project_id AND e.session_id = s.session_id
-          AND e.type = 'pageview' AND e.path = ${filters.path}
+          AND e.type = 'pageview' AND ${pathMatch(sql`e.path`, filters.path)}
       )`
     : sql`s.pageview_count`;
 
@@ -271,59 +286,27 @@ export async function pages(
   filters: Filters,
   limit = 100,
 ): Promise<PageRow[]> {
-  if (canUseRollups(filters)) {
-    const rows = await query(sql`
-      SELECT path,
-             SUM(views) AS views,
-             SUM(entrances) AS entrances,
-             SUM(exits) AS exits,
-             SUM(bounces) AS bounces,
-             SUM(total_time_sec) AS total_time,
-             SUM(time_samples) AS time_samples,
-             SUM(scroll_sum) AS scroll_sum,
-             SUM(scroll_samples) AS scroll_samples
-      FROM daily_pages
-      WHERE project_id = ${projectId} AND day >= ${range.fromDate}::date AND day <= ${range.toDate}::date
-      GROUP BY path
-      ORDER BY views DESC
-      LIMIT ${limit}
-    `);
-
-    // Distinct visitors and views come from the same event scan so a lagging
-    // rollup cannot make visitors exceed views on the open day.
-    const visitorRows = await query(sql`
-      SELECT e.path, COUNT(*) AS views, COUNT(DISTINCT e.visitor_id) AS visitors
-      FROM events e
-      WHERE e.project_id = ${projectId} AND e.type = 'pageview'
-        AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
-        AND e.path IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM sessions bs
-          WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
-            AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
-        )
-      GROUP BY e.path
-    `);
-    const byPath = new Map(visitorRows.map((r) => [String(r.path), r]));
-
-    return rows.map((r) => {
-      const live = byPath.get(String(r.path));
-      return shapePage(live ? { ...r, views: live.views } : r, num(live?.visitors));
-    });
-  }
-
+  // One scan for views, visitors, entrances and exits. Mixing a live view count
+  // with rollup entrances made exit rates disagree with the pages table, and a
+  // path that arrived after the last rollup disappeared from the list.
   const rows = await query(sql`
     WITH sequenced AS (
       SELECT e.path, e.visitor_id, e.session_id, e.timestamp, e.id,
              LEAD(e.timestamp) OVER (PARTITION BY e.session_id ORDER BY e.timestamp, e.id) - e.timestamp AS gap
       FROM events e
+      JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
       WHERE e.project_id = ${projectId} AND e.type = 'pageview' AND e.path IS NOT NULL
-        AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
-        AND ${eventConditions({ ...filters, path: undefined }, projectId)}
+        AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
+        AND ${sessionConditions({ ...filters, path: undefined })}
+        AND ${filters.path ? sql`EXISTS (
+          SELECT 1 FROM events pe
+          WHERE pe.project_id = s.project_id AND pe.session_id = s.session_id
+            AND pe.type = 'pageview' AND ${pathMatch(sql`pe.path`, filters.path)}
+        )` : sql`TRUE`}
     ),
     pv AS (
       SELECT * FROM sequenced
-      WHERE ${filters.path ? sql`path = ${filters.path}` : sql`TRUE`}
+      WHERE ${filters.path ? pathMatch(sql`path`, filters.path) : sql`TRUE`}
     ),
     page_agg AS (
       SELECT path,
@@ -342,6 +325,7 @@ export async function pages(
       WHERE s.project_id = ${projectId}
         AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
         AND s.entry_path IS NOT NULL AND ${sessionConditions(filters)}
+        AND ${filters.path ? pathMatch(sql`s.entry_path`, filters.path) : sql`TRUE`}
       GROUP BY s.entry_path
     ),
     exit_agg AS (
@@ -350,6 +334,7 @@ export async function pages(
       WHERE s.project_id = ${projectId}
         AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
         AND s.exit_path IS NOT NULL AND ${sessionConditions(filters)}
+        AND ${filters.path ? pathMatch(sql`s.exit_path`, filters.path) : sql`TRUE`}
       GROUP BY s.exit_path
     )
     SELECT COALESCE(p.path, en.path, ex.path) AS path,
@@ -436,7 +421,11 @@ export async function breakdown(
     SELECT ${col} AS value,
            COUNT(DISTINCT s.visitor_id)        AS visitors,
            COUNT(*)                            AS sessions,
-           COALESCE(SUM(s.pageview_count), 0)  AS pageviews,
+           COALESCE(SUM(${filters.path ? sql`(
+             SELECT COUNT(*) FROM events pe
+             WHERE pe.project_id = s.project_id AND pe.session_id = s.session_id
+               AND pe.type = 'pageview' AND ${pathMatch(sql`pe.path`, filters.path)}
+           )` : sql`s.pageview_count`}), 0) AS pageviews,
            COUNT(*) FILTER (WHERE s.is_bounce) AS bounces,
            COALESCE(SUM(s.duration_sec), 0)    AS total_duration,
            COUNT(*) FILTER (WHERE s.converted) AS conversions

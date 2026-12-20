@@ -23,14 +23,15 @@ export default function Revenue({ projectId, state }: { projectId: string; state
   const rows = (channels.data?.channels ?? []).map((c: any) => ({
     channel: c.channel ?? 'Unknown',
     revenue: Number(c.revenue ?? 0),
+    payments: Number(c.payments ?? c.sessions ?? 0),
     sessions: Number(c.sessions ?? 0),
   }));
 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Revenue" value={`$${formatNumber(overview.data?.revenue ?? 0)}`} hint="Sum of goal conversion_value over the period" />
-        <StatCard label="Conversions" value={formatNumber(overview.data?.conversions ?? 0)} />
+        <StatCard label="Revenue" value={`$${formatNumber(overview.data?.revenue ?? 0)}`} hint="Sum of payment amounts recorded in the period" />
+        <StatCard label="Payments" value={formatNumber(overview.data?.conversions ?? 0)} hint="Payment events, not sessions" />
         <StatCard label="Avg order value" value={overview.data?.conversions ? `$${(Math.round(((overview.data?.revenue ?? 0) / overview.data.conversions) * 100) / 100)}` : '—'} />
         <StatCard label="Active channels" value={rows.length} />
       </div>
@@ -86,8 +87,9 @@ export default function Revenue({ projectId, state }: { projectId: string; state
             columns={[
               { key: 'channel', header: 'Channel', render: (r: any) => r.channel },
               { key: 'revenue', header: 'Revenue', align: 'right', render: (r: any) => `$${formatNumber(r.revenue)}` },
+              { key: 'payments', header: 'Payments', align: 'right', render: (r: any) => formatNumber(r.payments) },
               { key: 'sessions', header: 'Sessions', align: 'right', render: (r: any) => formatNumber(r.sessions) },
-              { key: 'rps', header: 'Rev / session', align: 'right', render: (r: any) => `$${(r.revenue / Math.max(1, r.sessions)).toFixed(2)}` },
+              { key: 'rps', header: 'Rev / payment', align: 'right', render: (r: any) => `$${(r.revenue / Math.max(1, r.payments)).toFixed(2)}` },
             ]}
             empty={<EmptyState title="No data" />}
           />

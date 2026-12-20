@@ -18,6 +18,7 @@ import { exitPages, frustrationByPage, formAbandonment, retention } from './insi
 import { errorsInRange } from './errors-report.js';
 import { buildDigest } from './digest.js';
 import { computeFunnel } from './funnel-engine.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
 
 const NO_FILTERS: Filters = {};
 
@@ -44,22 +45,33 @@ async function section<T>(errors: Record<string, string>, name: string, run: () 
 
 export async function revenueReport(project: Project, range: ResolvedRange) {
   const [totals] = (await db.execute(sql`
-    SELECT COALESCE(SUM((payload->>'amount')::double precision), 0) AS revenue,
+    SELECT COALESCE(SUM(CASE
+             WHEN (e.payload->>'amount') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN (e.payload->>'amount')::double precision ELSE 0 END), 0) AS revenue,
            COUNT(*)::bigint AS conversions
-    FROM events
-    WHERE project_id = ${project.id} AND type = 'custom' AND payload ? 'amount'
-      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+    FROM events e
+    WHERE e.project_id = ${project.id} AND e.type = 'custom' AND e.payload ? 'amount'
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND NOT EXISTS (
+        SELECT 1 FROM sessions bs
+        WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
+          AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
+      )
   `)) as unknown as Array<{ revenue: number; conversions: string }>;
   const channels = (await db.execute(sql`
     SELECT COALESCE(s.channel, 'Unknown') AS channel,
-           COALESCE(SUM((e.payload->>'amount')::double precision), 0) AS revenue,
-           COUNT(*)::int AS sessions
+           COALESCE(SUM(CASE
+             WHEN (e.payload->>'amount') ~ '^[0-9]+(\\.[0-9]+)?$'
+             THEN (e.payload->>'amount')::double precision ELSE 0 END), 0) AS revenue,
+           COUNT(*)::int AS payments,
+           COUNT(DISTINCT e.session_id) FILTER (WHERE s.session_id IS NOT NULL)::int AS sessions
     FROM events e
     LEFT JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id
     WHERE e.project_id = ${project.id} AND e.type = 'custom' AND e.payload ? 'amount'
       AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND (s.session_id IS NULL OR (s.is_bot = FALSE AND s.pageview_count > 0))
     GROUP BY 1 ORDER BY revenue DESC NULLS LAST LIMIT 50
-  `)) as unknown as Array<{ channel: string; revenue: number; sessions: number }>;
+  `)) as unknown as Array<{ channel: string; revenue: number; payments: number; sessions: number }>;
   return { revenue: Number(totals?.revenue ?? 0), conversions: Number(totals?.conversions ?? 0), channels };
 }
 
@@ -90,6 +102,7 @@ export async function leadsReport(project: Project, range: ResolvedRange, opts: 
 }
 
 export async function buildExport(project: Project, range: ResolvedRange, opts: ExportOptions): Promise<ExportBundle> {
+  await ensureFreshRollup(project);
   const errors: Record<string, string> = {};
   const pid = project.id;
   const f = NO_FILTERS;

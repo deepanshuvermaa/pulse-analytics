@@ -7,6 +7,7 @@ import { resolveRange } from '../lib/time.js';
 import { parseFilters } from '../lib/filters.js';
 import { summaryWithComparison, timeseries, pages, breakdown } from '../lib/reports.js';
 import { liveCount, rateLimit } from '../lib/redis.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
 import { clientIp } from '../lib/identity.js';
 import { createAccessToken, verifyAccessToken } from '../lib/auth.js';
 import type { Project } from '../lib/types.js';
@@ -76,6 +77,7 @@ share.get('/:slug/dashboard', async (c) => {
   const project = await loadShared(slug);
   if (!project) return c.json({ error: 'Not found' }, 404);
   if (!(await authorised(c, project, slug))) return c.json({ error: 'Password required' }, 401);
+  await ensureFreshRollup(project);
 
   const q = c.req.query.bind(c.req);
   const range = resolveRange(

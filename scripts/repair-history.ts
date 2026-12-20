@@ -172,9 +172,8 @@ async function main() {
       WHERE e.id = d.id
     `);
 
-    if (bots.length) {
-      const ids = bots.map((b) => String(b.session_id));
-      await tx`DELETE FROM events WHERE session_id = ANY(${ids})`;
+    for (const bot of bots) {
+      await tx`DELETE FROM events WHERE project_id = ${String(bot.project_id)} AND session_id = ${String(bot.session_id)}`;
     }
 
     await tx.unsafe(`

@@ -5,7 +5,7 @@ import { sql, eq, and } from 'drizzle-orm';
 import { resolveApiKey } from '../lib/api-keys.js';
 import { rateLimit } from '../lib/redis.js';
 import { resolveRange } from '../lib/time.js';
-import { parseFilters } from '../lib/filters.js';
+import { parseFilters, omitFilters, eventConditions } from '../lib/filters.js';
 import {
   summaryWithComparison, timeseries, pages, breakdown, customEvents,
   performance, BREAKDOWN_DIMENSIONS,
@@ -15,6 +15,7 @@ import { buildDigest } from '../lib/digest.js';
 import { buildExport, exportToMarkdown, leadsReport, revenueReport } from '../lib/ai-export.js';
 import { computeFunnel } from '../lib/funnel-engine.js';
 import { errorsInRange } from '../lib/errors-report.js';
+import { ensureFreshRollup } from '../workers/rollup.js';
 import { funnels, goals, alerts } from '../db/schema.js';
 import type { Project } from '../lib/types.js';
 
@@ -47,6 +48,7 @@ v1.use('*', async (c: Context<V1Env>, next: Next) => {
 
   c.set('project', resolved.project);
   c.set('keyId', resolved.keyId);
+  await ensureFreshRollup(resolved.project);
   return next();
 });
 
@@ -153,9 +155,10 @@ v1.get('/exit-reasons', async (c) => {
   const path = c.req.query('path');
   if (!path) return c.json({ error: 'path query parameter is required' }, 400);
   const { project, range, filters } = ctx(c);
+  const scoped = omitFilters(filters, ['path', 'exitPath']);
   const [report, lift] = await Promise.all([
-    exitReasons(project.id, range, filters, path),
-    segmentLift(project.id, range, filters, { exitPath: path }),
+    exitReasons(project.id, range, scoped, path),
+    segmentLift(project.id, range, scoped, { exitPath: path }),
   ]);
   return c.json({ range: rangeMeta(range), ...report, segmentLift: lift });
 });
@@ -197,7 +200,7 @@ v1.get('/frustration', async (c) => {
   const { project, range, filters } = ctx(c);
   const [byPage, forms] = await Promise.all([
     frustrationByPage(project.id, range, filters),
-    formAbandonment(project.id, range),
+    formAbandonment(project.id, range, 20, filters),
   ]);
   return c.json({ range: rangeMeta(range), byPage, forms });
 });
@@ -299,23 +302,26 @@ v1.get('/heatmap', async (c) => {
   const range = resolveRange({ preset: q('preset'), from: q('from'), to: q('to') }, project.timezone);
   const sample = Math.min(Number(q('sample')) || 5000, 20_000);
 
+  const filters = parseFilters(q);
   const rows = (await db.execute(sql`
-    SELECT (payload->>'dx')::float AS dx, (payload->>'dy')::float AS dy,
-           (payload->>'vw')::float AS vw, (payload->>'vh')::float AS vh,
-           (payload->>'dh')::float AS dh, (payload->>'dw')::float AS dw
-    FROM events
-    WHERE project_id = ${project.id} AND type = 'click' AND path = ${path}
-      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+    SELECT (e.payload->>'dx')::float AS dx, (e.payload->>'dy')::float AS dy,
+           (e.payload->>'vw')::float AS vw, (e.payload->>'vh')::float AS vh,
+           (e.payload->>'dh')::float AS dh, (e.payload->>'dw')::float AS dw
+    FROM events e
+    WHERE e.project_id = ${project.id} AND e.type = 'click' AND e.path = ${path}
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND ${eventConditions({ ...filters, path: undefined }, project.id)}
     ORDER BY RANDOM() LIMIT ${sample}
   `)) as unknown as Array<Record<string, unknown>>;
 
   const points = rows.map((r) => {
     const dx = Number(r.dx ?? 0);
     const dy = Number(r.dy ?? 0);
-    const width = Math.max(Number(r.dw ?? 0), Number(r.vw ?? 0), 1);
-    const height = Math.max(Number(r.dh ?? 0), Number(r.vh ?? 0), 1);
+    const width = Number(r.dw ?? 0);
+    const height = Number(r.dh ?? 0);
+    if (!(width > 0) || !(height > 0)) return null;
     return { x: Math.max(0, Math.min(1, dx / width)), y: Math.max(0, Math.min(1, dy / height)) };
-  }).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  }).filter((p): p is { x: number; y: number } => !!p && Number.isFinite(p.x) && Number.isFinite(p.y));
 
   return c.json({ range: rangeMeta(range), path, sample: points.length, points });
 });

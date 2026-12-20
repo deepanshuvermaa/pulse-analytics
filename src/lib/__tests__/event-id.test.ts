@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { derivedEventId, newEventId, normaliseEventId } from '../event-id.js';
-import { parseEventTimestamp } from '../../routes/collect.js';
+import { normalisePath, parseEventTimestamp } from '../../routes/collect.js';
 
 describe('event ids', () => {
   it('accepts hex and base64url ids and rejects junk', () => {
@@ -29,5 +29,10 @@ describe('parseEventTimestamp', () => {
   it('keeps a timestamp from the last few minutes', () => {
     const recent = new Date(Date.now() - 60_000).toISOString();
     expect(parseEventTimestamp(recent)?.toISOString()).toBe(recent);
+  });
+
+  it('stores the path of a full URL and drops the query string', () => {
+    expect(normalisePath('https://example.com/pricing?tab=2')).toBe('/pricing');
+    expect(normalisePath('/pricing?tab=2')).toBe('/pricing');
   });
 });

@@ -124,7 +124,15 @@ async function touchProjectWatermarks(batch: QueuedEvent[]): Promise<void> {
 
 export async function flush(batch: QueuedEvent[]): Promise<void> {
   if (!batch.length) return;
-  const rows = batch.map(toRow);
+  const seen = new Set<string>();
+  const unique = batch.filter((event) => {
+    if (!event.eventId) return true;
+    const key = `${event.projectId}:${event.eventId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const rows = unique.map(toRow);
 
   // Chunked so a burst never builds a single oversized statement.
   // Conflict target matches the unique index; NULL event_id rows never collide.
@@ -134,8 +142,8 @@ export async function flush(batch: QueuedEvent[]): Promise<void> {
     });
   }
 
-  await upsertErrorGroups(batch);
-  await touchProjectWatermarks(batch);
+  await upsertErrorGroups(unique);
+  await touchProjectWatermarks(unique);
 }
 
 async function tick(): Promise<void> {

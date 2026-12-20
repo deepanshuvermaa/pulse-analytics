@@ -174,9 +174,7 @@ export function useQueryState(): QueryState {
 export function formatNumber(value: number | null | undefined): string {
   const n = Number(value ?? 0);
   if (!Number.isFinite(n)) return '0';
-  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (Math.abs(n) >= 10_000) return `${(n / 1000).toFixed(1)}k`;
-  return n.toLocaleString();
+  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 export function formatDuration(seconds: number | null | undefined): string {
@@ -197,10 +195,9 @@ export function formatMs(ms: number | null | undefined): string {
 export function formatBucket(bucket: string, granularity: string): string {
   if (!bucket) return '';
   if (granularity === 'hour') {
-    const d = new Date(bucket.length <= 19 ? `${bucket}Z` : bucket);
-    return Number.isNaN(d.getTime())
-      ? bucket.slice(11, 16)
-      : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    // Bucket keys are already the project's local hour. Parsing them as UTC
+    // shifted every label by the viewer's offset.
+    return bucket.slice(11, 16) || bucket;
   }
   if (granularity === 'month') return bucket.slice(0, 7);
   return bucket.slice(5); // MM-DD
