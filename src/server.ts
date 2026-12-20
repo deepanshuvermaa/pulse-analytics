@@ -7,6 +7,7 @@ import { env } from './config.js';
 import { initDB, closeDB } from './db/index.js';
 import { connectRedis, redis, redisBlocking } from './lib/redis.js';
 import { queueDepth } from './lib/queue.js';
+import { loadGeoTable } from './lib/geo.js';
 
 import auth from './routes/auth.js';
 import collect from './routes/collect.js';
@@ -171,6 +172,11 @@ async function initialise(): Promise<void> {
     startupState.phase = 'migrating';
     // Schema migrations can take minutes on a large events table.
     await initDB();
+    // Parse the offline country table before the first collect request, so a
+    // 700k-row read cannot stall ingest and trigger tracker retries.
+    const geoRows = loadGeoTable();
+    if (geoRows) console.log(`✓ Geography table ready (${geoRows} ranges)`);
+    else console.warn('[geo] country table missing or empty - set GEOIP_CSV or ship data/geo-country.csv; countries will be null');
 
     startupState.phase = 'starting-workers';
     startIngestWorker();

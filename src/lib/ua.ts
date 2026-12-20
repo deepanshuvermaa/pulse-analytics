@@ -21,6 +21,11 @@ const BOT_PATTERNS = [
   'gptbot', 'ccbot', 'anthropic-ai', 'claudebot', 'perplexitybot', 'chatgpt-user',
   'google-extended', 'amazonbot', 'yandexbot', 'baiduspider', 'duckduckbot',
   'archive.org_bot', 'screaming frog', 'siteauditbot', 'seokicks',
+  // Crawlers that render JS (so they run the tracker) but carry no "bot" token.
+  // GoogleOther alone was ~27% of collect traffic on 2026-12-19/20.
+  'googleother', 'google-', 'meta-externalagent', 'meta-externalfetcher', 'adsbot', 'feedfetcher',
+  // Self-identified crawlers put a contact URL in the UA; real browsers never do.
+  '+http',
 ];
 
 export interface ParsedAgent {
