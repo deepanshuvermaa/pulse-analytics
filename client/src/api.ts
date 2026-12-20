@@ -180,6 +180,15 @@ export const api = {
   deleteExperiment: (id: string, experimentId: string) => json(`/experiments/${id}/${experimentId}`, { method: 'DELETE' }),
   experimentReport: (id: string, experimentId: string) => json(`/experiments/${id}/${experimentId}/report`),
 
+  trend: (id: string, trend: unknown, q: Query = {}) =>
+    json(`/analytics/${id}/trend${toQueryString({ ...q, trend: JSON.stringify(trend) })}`),
+  getDashboards: (id: string) => json(`/dashboards/${id}`),
+  createDashboard: (id: string, data: { name: string; tiles?: unknown[] }) =>
+    json(`/dashboards/${id}`, { method: 'POST', body: JSON.stringify(data) }),
+  updateDashboard: (id: string, dashboardId: string, data: { name?: string; tiles?: unknown[] }) =>
+    json(`/dashboards/${id}/${dashboardId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteDashboard: (id: string, dashboardId: string) => json(`/dashboards/${id}/${dashboardId}`, { method: 'DELETE' }),
+
   getSurveys: (id: string) => json(`/surveys/${id}`),
   createSurvey: (id: string, data: { name: string; questions: unknown[]; targeting: Record<string, unknown> }) =>
     json(`/surveys/${id}`, { method: 'POST', body: JSON.stringify(data) }),

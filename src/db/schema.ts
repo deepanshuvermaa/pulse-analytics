@@ -558,6 +558,19 @@ export const surveys = pgTable('surveys', {
   projectIdx: index('idx_surveys_project').on(t.projectId),
 }));
 
+export const dashboards = pgTable('dashboards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 80 }).notNull(),
+  /** Ordered charts: { id, name, width: 1 | 2, query } with query as in lib/trends.ts. */
+  tiles: jsonb('tiles').$type<Array<{ id: string; name: string; width: 1 | 2; query: Record<string, unknown> }>>().default([]).notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  projectIdx: index('idx_dashboards_project').on(t.projectId),
+}));
+
 // ═══════════════════════════════════════════════════════════
 // RELATIONS
 // ═══════════════════════════════════════════════════════════

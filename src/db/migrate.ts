@@ -761,5 +761,16 @@ async function createFeatureTables(sql: Sql): Promise<void> {
       created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_surveys_project ON surveys(project_id);
+
+    CREATE TABLE IF NOT EXISTS dashboards (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      name VARCHAR(80) NOT NULL,
+      tiles JSONB DEFAULT '[]'::jsonb NOT NULL,
+      created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_dashboards_project ON dashboards(project_id);
   `);
 }

@@ -24,10 +24,14 @@ import Sessions from '../components/tabs/Sessions';
 import Events from '../components/tabs/Events';
 import Experiments from '../components/tabs/Experiments';
 import Surveys from '../components/tabs/Surveys';
+import Explore from '../components/tabs/Explore';
+import Dashboards from '../components/tabs/Dashboards';
 import { Pages, Sources, Performance, Errors, Retention } from '../components/tabs/Reports';
 
 const TABS = [
   { key: 'overview', label: 'Overview' },
+  { key: 'dashboards', label: 'Dashboards' },
+  { key: 'explore', label: 'Explore' },
   { key: 'behaviour', label: 'Behaviour' },
   { key: 'funnels', label: 'Funnels' },
   { key: 'retention', label: 'Users & retention' },
@@ -139,6 +143,8 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
 
       <div key={`${tab}-${reloadKey}`}>
         {tab === 'overview' && <Overview projectId={id} state={state} identityMode={project.identityMode} canEdit={canEdit} />}
+        {tab === 'dashboards' && <Dashboards projectId={id} state={state} canEdit={canEdit} />}
+        {tab === 'explore' && <Explore projectId={id} state={state} canEdit={canEdit} />}
         {tab === 'behaviour' && <Behaviour projectId={id} state={state} />}
         {tab === 'funnels' && <Funnels projectId={id} state={state} canEdit={canEdit} />}
         {tab === 'retention' && (

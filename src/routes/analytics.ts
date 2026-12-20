@@ -27,6 +27,7 @@ import { correlation } from '../lib/correlation.js';
 import { formsOverview, formFieldReport } from '../lib/form-fields.js';
 import { attribution, ATTRIBUTION_DIMENSIONS, type AttributionDimension } from '../lib/attribution.js';
 import { eventProperties, eventPropertyBreakdown, PROP_KEY } from '../lib/event-props.js';
+import { trendQuerySchema, runTrend } from '../lib/trends.js';
 import { listSessions, sessionTimeline, SESSION_FLAGS, type SessionFlag } from '../lib/sessions-explorer.js';
 
 const analytics = new Hono<AppEnv>();
@@ -177,6 +178,19 @@ analytics.get('/:projectId/events', async (c) => {
   return c.json({ ...meta(range, filters), data });
 });
 
+/** Trends builder: `?trend=<json>` with series, breakdown and chart; see lib/trends.ts. */
+analytics.get('/:projectId/trend', async (c) => {
+  const project = c.get('project');
+  let raw: unknown = null;
+  try { raw = JSON.parse(c.req.query('trend') ?? ''); } catch { /* reported below */ }
+  const parsed = trendQuerySchema.safeParse(raw);
+  if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('trend', { q: JSON.stringify(parsed.data) }), await rangeCacheOpen(project.id, range), () =>
+    runTrend(project.id, range, filters, parsed.data));
+  return c.json({ ...meta(range, filters), identityMode: project.identityMode, ...data });
+});
+
 /** Property keys one custom event carries. */
 analytics.get('/:projectId/events/:name/properties', async (c) => {
   const project = c.get('project');
@@ -288,7 +302,9 @@ analytics.get('/:projectId/attribution', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
   const dimParam = c.req.query('dimension') ?? 'channel';
-  const dimension: AttributionDimension = dimParam in ATTRIBUTION_DIMENSIONS ? (dimParam as AttributionDimension) : 'channel';
+  // Own keys only: `in` also accepts constructor, toString and __proto__.
+  const dimension: AttributionDimension = Object.prototype.hasOwnProperty.call(ATTRIBUTION_DIMENSIONS, dimParam)
+    ? (dimParam as AttributionDimension) : 'channel';
   const lookbackDays = Math.min(Math.max(Math.round(Number(c.req.query('lookback')) || 30), 1), 90);
   const goalParam = c.req.query('goalId');
   const goalId = goalParam && /^[0-9a-f-]{36}$/i.test(goalParam) ? goalParam : undefined;
