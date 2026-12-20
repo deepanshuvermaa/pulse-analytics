@@ -109,7 +109,7 @@ export const events = pgTable('events', {
 
   /** pageview | custom | click | rage_click | dead_click | js_error | performance
    *  | form_start | form_submit | form_abandon | quick_back | scroll | session_end
-   *  | outbound | download | site_search | not_found | exposure */
+   *  | outbound | download | site_search | not_found | exposure | survey */
   type: varchar('type', { length: 30 }).notNull(),
   /** Custom event name, for type = 'custom'. */
   name: varchar('name', { length: 120 }),
@@ -540,6 +540,22 @@ export const reportSubscriptions = pgTable('report_subscriptions', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, (t) => ({
   projectUserIdx: uniqueIndex('report_subscriptions_project_id_user_id_key').on(t.projectId, t.userId),
+}));
+
+export const surveys = pgTable('surveys', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 120 }).notNull(),
+  /** 'active' | 'paused' */
+  status: varchar('status', { length: 12 }).default('active').notNull(),
+  /** Up to three questions, ids q1..q3; see lib/surveys.ts. */
+  questions: jsonb('questions').$type<Array<{ id: string; type: 'nps' | 'rating' | 'choice' | 'text'; text: string; choices?: string[] }>>().notNull(),
+  /** Where, when and to whom the widget shows. */
+  targeting: jsonb('targeting').$type<Record<string, unknown>>().notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  projectIdx: index('idx_surveys_project').on(t.projectId),
 }));
 
 // ═══════════════════════════════════════════════════════════

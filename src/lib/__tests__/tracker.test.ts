@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const SOURCE = readFileSync(resolve('public/t.js'), 'utf8');
+const WIDGET = readFileSync(resolve('public/s.js'), 'utf8');
 
 type Sent = { t: string; u: string; eid?: string; props?: Record<string, any> | null };
 
@@ -60,11 +61,14 @@ describe('tracker semantics', () => {
   });
 
   afterEach(() => {
+    window.__pulse_surveys_teardown?.();
     window.__pulse_teardown?.();
     vi.unstubAllGlobals();
     vi.useRealTimers();
     document.body.innerHTML = '';
+    document.head.innerHTML = '';
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('does not send a pageview when only the query string changes', async () => {
@@ -243,6 +247,45 @@ describe('tracker semantics', () => {
     expect(counts.b).toBeGreaterThan(900);
   });
 
+  it('shows a targeted survey after its delay, once, and reports the answer', async () => {
+    const survey = {
+      id: '0b6c9f4e-3a4f-4c1e-9a55-7f3d2e1b0c9a',
+      questions: [{ id: 'q1', type: 'nps', text: 'How likely are you to recommend us?' }],
+      targeting: { path: '', delaySec: 2, sampleRate: 100, thankYou: 'Thanks!' },
+    };
+    fetchMock.mockImplementation(async (url: string) => (String(url).includes('/surveys')
+      ? { ok: true, status: 200, json: async () => ({ surveys: [survey] }) }
+      : { ok: true, status: 204 }));
+    install({ 'data-surveys': 'true' });
+    expect(document.querySelector('script[src="https://pulse.test/s.js"]')).not.toBeNull();
+    window.eval(WIDGET);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(document.querySelector('[data-pulse-survey]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(1500);
+    const host = document.querySelector('[data-pulse-survey]')!;
+    const scores = host.shadowRoot!.querySelectorAll<HTMLButtonElement>('button.opt');
+    expect(scores).toHaveLength(11);
+    scores[9].click();
+    await vi.advanceTimersByTimeAsync(3500);
+
+    const events = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'survey');
+    expect(events.map((e) => e.props?.action)).toEqual(['shown', 'answered']);
+    expect(events[1].props).toMatchObject({ survey: survey.id, answers: { q1: 9 } });
+    expect(document.querySelector('[data-pulse-survey]')).toBeNull();
+
+    // Loading the widget again in the same tab does not show it a second time.
+    window.__pulse_surveys_teardown?.();
+    window.eval(WIDGET);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(document.querySelector('[data-pulse-survey]')).toBeNull();
+  });
+
+  it('does not load the survey widget unless the site opts in', () => {
+    install();
+    expect(document.querySelector('script[src="https://pulse.test/s.js"]')).toBeNull();
+  });
+
   it('flags a 404 from the navigation response status', async () => {
     const original = performance.getEntriesByType;
     performance.getEntriesByType = ((type: string) =>
@@ -262,5 +305,6 @@ declare global {
   interface Window {
     __pulse_loaded?: boolean;
     __pulse_teardown?: (() => void) | null;
+    __pulse_surveys_teardown?: (() => void) | null;
   }
 }

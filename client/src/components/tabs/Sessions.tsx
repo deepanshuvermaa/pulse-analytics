@@ -258,6 +258,10 @@ export function describeEvent(e: TimelineEvent): string {
     case 'quick_back': return `Bounced back from ${p.from ?? 'a page'} in ${p.seconds ?? '?'}s`;
     case 'custom': return `${e.name ?? 'Custom event'}${Object.keys(p).length ? ` ${JSON.stringify(p).slice(0, 120)}` : ''}`;
     case 'identify': return 'Identified as a signed-in user';
+    case 'exposure': return `Saw variant "${p.variant ?? '?'}" of experiment ${p.experiment ?? ''}`.trim();
+    case 'survey':
+      if (p.action === 'answered') return `Answered a survey${p.answers ? ` ${JSON.stringify(p.answers).slice(0, 120)}` : ''}`;
+      return p.action === 'dismissed' ? 'Dismissed a survey' : 'Was shown a survey';
     default: return `${e.type}${Object.keys(p).length ? ` ${JSON.stringify(p).slice(0, 120)}` : ''}`;
   }
 }

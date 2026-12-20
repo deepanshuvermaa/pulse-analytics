@@ -179,6 +179,14 @@ export const api = {
     json(`/experiments/${id}/${experimentId}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteExperiment: (id: string, experimentId: string) => json(`/experiments/${id}/${experimentId}`, { method: 'DELETE' }),
   experimentReport: (id: string, experimentId: string) => json(`/experiments/${id}/${experimentId}/report`),
+
+  getSurveys: (id: string) => json(`/surveys/${id}`),
+  createSurvey: (id: string, data: { name: string; questions: unknown[]; targeting: Record<string, unknown> }) =>
+    json(`/surveys/${id}`, { method: 'POST', body: JSON.stringify(data) }),
+  updateSurvey: (id: string, surveyId: string, data: { name?: string; status?: 'active' | 'paused'; targeting?: Record<string, unknown> }) =>
+    json(`/surveys/${id}/${surveyId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteSurvey: (id: string, surveyId: string) => json(`/surveys/${id}/${surveyId}`, { method: 'DELETE' }),
+  surveyReport: (id: string, surveyId: string, q: Query = {}) => json(`/surveys/${id}/${surveyId}/report${toQueryString(q)}`),
   getSegments: (id: string) => json(`/segments/${id}`),
   createSegment: (id: string, data: { name: string; filters: Record<string, string> }) =>
     json(`/segments/${id}`, { method: 'POST', body: JSON.stringify(data) }),

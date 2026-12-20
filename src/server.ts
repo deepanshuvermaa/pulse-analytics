@@ -18,6 +18,7 @@ import annotations from './routes/annotations.js';
 import segments from './routes/segments.js';
 import reports from './routes/reports.js';
 import experimentsRouter from './routes/experiments.js';
+import surveysRouter from './routes/surveys.js';
 import funnels from './routes/funnels.js';
 import alertsRouter from './routes/alerts.js';
 import share from './routes/share.js';
@@ -44,7 +45,7 @@ app.use('*', logger());
 
 // The collector is called cross-origin from every customer site, so it is open
 // and credential-free. Everything else is same-origin with credentials.
-app.use('/api/collect/*', cors({ origin: '*', credentials: false, allowMethods: ['POST', 'OPTIONS'] }));
+app.use('/api/collect/*', cors({ origin: '*', credentials: false, allowMethods: ['GET', 'POST', 'OPTIONS'] }));
 app.use('/api/collect', cors({ origin: '*', credentials: false, allowMethods: ['POST', 'OPTIONS'] }));
 // Lead forms post from customer sites too.
 app.use('/api/leads/capture', cors({ origin: '*', credentials: false, allowMethods: ['POST', 'OPTIONS'] }));
@@ -61,13 +62,16 @@ app.use('/api/*', async (c, next) => {
 });
 
 // Tracker script — cached hard, served to any origin.
-app.use('/t.js', cors({ origin: '*' }));
-app.get('/t.js', async (c, next) => {
-  c.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
-  c.header('Content-Type', 'application/javascript; charset=utf-8');
-  return next();
-});
-app.get('/t.js', serveStatic({ path: './public/t.js' }));
+// s.js is the survey widget, loaded by t.js only on sites with data-surveys="true".
+for (const file of ['/t.js', '/s.js']) {
+  app.use(file, cors({ origin: '*' }));
+  app.get(file, async (c, next) => {
+    c.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    c.header('Content-Type', 'application/javascript; charset=utf-8');
+    return next();
+  });
+  app.get(file, serveStatic({ path: `./public${file}` }));
+}
 app.get('/pulsehero.mp4', serveStatic({ path: './public/pulsehero.mp4' }));
 
 app.route('/api/auth', auth);
@@ -79,6 +83,7 @@ app.route('/api/annotations', annotations);
 app.route('/api/segments', segments);
 app.route('/api/reports', reports);
 app.route('/api/experiments', experimentsRouter);
+app.route('/api/surveys', surveysRouter);
 app.route('/api/funnels', funnels);
 app.route('/api/alerts', alertsRouter);
 app.route('/api/share', share);

@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { projects } from '../db/schema.js';
-import { eq, or } from 'drizzle-orm';
+import { projects, surveys } from '../db/schema.js';
+import { and, eq, or } from 'drizzle-orm';
+import { sanitizeSurveyEvent } from '../lib/surveys.js';
 import { redis, touchLive, rateLimit } from '../lib/redis.js';
 import { enqueue, enqueueBatch, type QueuedEvent } from '../lib/queue.js';
 import { resolveVisitor, resolveSession, peekSession, clientIp } from '../lib/identity.js';
@@ -20,7 +21,7 @@ const EVENT_TYPES = [
   'pageview', 'custom', 'click', 'rage_click', 'dead_click', 'js_error',
   'performance', 'form_start', 'form_submit', 'form_abandon', 'quick_back',
   'scroll', 'session_end', 'identify',
-  'outbound', 'download', 'site_search', 'not_found', 'exposure',
+  'outbound', 'download', 'site_search', 'not_found', 'exposure', 'survey',
 ] as const;
 
 const singleEvent = z.object({
@@ -245,6 +246,11 @@ collect.post('/', async (c) => {
     const externalReferrer = isSelfReferral(referrerHost, project.domain) ? null : item.r ?? null;
     const info = classify(externalReferrer, utm);
 
+    const payload = item.t === 'custom' ? capProps(item.props)
+      : item.t === 'survey' ? sanitizeSurveyEvent(item.props)
+      : item.props ?? null;
+    if (item.t === 'survey' && !payload) continue;
+
     const event: QueuedEvent = {
       projectId: project.id,
       eventId: normaliseEventId(item.eid),
@@ -269,7 +275,7 @@ collect.post('/', async (c) => {
       utmCampaign: utm.campaign ?? null,
       utmTerm: utm.term ?? null,
       utmContent: utm.content ?? null,
-      payload: item.t === 'custom' ? capProps(item.props) : item.props ?? null,
+      payload,
       timestamp: ts.toISOString(),
     };
 
@@ -298,6 +304,41 @@ collect.post('/', async (c) => {
   }
 
   return c.body(null, 204);
+});
+
+// ─────────────────────────────────────────────────────────────
+// GET /api/collect/surveys?p= — active surveys for the on-site widget (s.js)
+//
+// Public like the collector: it only exposes what the site is about to show
+// its own visitors. Cached so a busy site costs one query a minute.
+// ─────────────────────────────────────────────────────────────
+
+const SURVEY_CACHE_TTL = 60;
+
+export async function invalidateSurveyCache(projectId: string): Promise<void> {
+  await redis.del(`surveys:${projectId}`);
+}
+
+collect.get('/surveys', async (c) => {
+  const p = c.req.query('p');
+  c.header('Cache-Control', `public, max-age=${SURVEY_CACHE_TTL}`);
+  if (!p || p.length > 24) return c.json({ surveys: [] });
+  try {
+    const project = await loadProject(p);
+    if (!project || !project.isActive) return c.json({ surveys: [] });
+    const key = `surveys:${project.id}`;
+    const hit = await redis.get(key);
+    if (hit) return c.body(hit, 200, { 'Content-Type': 'application/json' });
+    const list = await db.select({ id: surveys.id, questions: surveys.questions, targeting: surveys.targeting })
+      .from(surveys)
+      .where(and(eq(surveys.projectId, project.id), eq(surveys.status, 'active')));
+    const body = JSON.stringify({ surveys: list });
+    await redis.set(key, body, 'EX', SURVEY_CACHE_TTL);
+    return c.body(body, 200, { 'Content-Type': 'application/json' });
+  } catch (e) {
+    console.error('[collect] surveys unavailable:', e instanceof Error ? e.message : e);
+    return c.json({ surveys: [] });
+  }
 });
 
 // ─────────────────────────────────────────────────────────────

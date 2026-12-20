@@ -75,7 +75,7 @@ export default function Landing() {
           <div className="flex items-center gap-3 text-white/70 text-xs">
             <span className="bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full">No cookies</span>
             <span className="bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full">GDPR ready</span>
-            <span className="bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full">&lt;2KB script</span>
+            <span className="bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full">~10KB readable script</span>
           </div>
         </div>
       </section>
@@ -225,7 +225,7 @@ export default function Landing() {
           </div>
           <div className="mt-8 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
             <p className="text-xs text-white/40">© 2026 Pulse Analytics. Built by <a href="https://deepanshuverma.site" target="_blank" rel="noopener" className="text-meadow-300 hover:text-meadow-200">Deepanshu Verma</a></p>
-            <p className="text-xs text-white/40">No cookies · GDPR ready · &lt;2KB script</p>
+            <p className="text-xs text-white/40">No cookies · GDPR ready · ~10KB readable script</p>
           </div>
         </div>
       </footer>

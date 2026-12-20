@@ -166,8 +166,12 @@ function Snippet({ snippet, asyncSnippet, project, serverExample }: {
         <div className="bg-meadow-50 rounded-xl p-4 text-xs text-forest space-y-1.5">
           <p className="font-semibold">Works with React, Next.js, Vue, Svelte, WordPress, Webflow, plain HTML.</p>
           <p className="text-forest-muted">
-            The script is under 3&nbsp;KB gzipped, sets no cookies in cookieless mode, and tracks SPA route
-            changes automatically.
+            The script is about 10&nbsp;KB gzipped and deliberately unminified so you can read what it does. It sets
+            no cookies in cookieless mode and tracks SPA route changes automatically.
+          </p>
+          <p className="text-forest-muted">
+            Running surveys? Add <code>data-surveys="true"</code> to the script tag. The survey widget (about 4&nbsp;KB)
+            then loads separately, so sites without surveys never download it.
           </p>
         </div>
 

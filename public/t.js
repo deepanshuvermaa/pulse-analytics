@@ -19,6 +19,7 @@
  *   data-outbound="false"       stop recording clicks on links to other sites
  *   data-downloads="false"      stop recording file downloads
  *   data-search-params="q,s"    query params that hold a site-search term (default q,s,search,query,keyword)
+ *   data-surveys="true"         load the survey widget (s.js) and show surveys set up in the dashboard
  *
  * API:
  *   pulse('event', 'signup_completed', { plan: 'pro' })
@@ -26,6 +27,7 @@
  *   pulse('pageview')
  *   pulse('404')                mark the current page as not found
  *   pulse('variant', 'hero-copy', ['control', 'bold'])   A/B variant for this visitor
+ *   pulse('survey', surveyId, 'answered', { q1: 9 })     used by the survey widget
  *   pulse('opt_out') / pulse('opt_in')
  */
 (function (window, document) {
@@ -40,7 +42,9 @@
   var PROJECT_ID = script.getAttribute('data-id');
   if (!PROJECT_ID) return;
 
-  var API = (script.getAttribute('data-api') || script.src.replace(/\/t\.js.*$/, '')) + '/api/collect';
+  var SCRIPT_ORIGIN = script.src.replace(/\/t\.js.*$/, '');
+  var API = (script.getAttribute('data-api') || SCRIPT_ORIGIN) + '/api/collect';
+  var SURVEYS = script.getAttribute('data-surveys') === 'true';
   var PERSISTENT = script.getAttribute('data-identity') === 'persistent';
   var AUTOCAPTURE = script.getAttribute('data-autocapture') !== 'false';
   var TRACK_LOCALHOST = script.getAttribute('data-track-localhost') === 'true';
@@ -807,6 +811,10 @@
       case 'opt_in':
         try { localStorage.removeItem(OPT_OUT_KEY); } catch (e) { /* ignore */ }
         break;
+      case 'survey':
+        track('survey', { survey: String(args[0] || ''), action: args[1], answers: args[2] || undefined });
+        flush(false);
+        break;
       case 'flush':
         flush(false);
         break;
@@ -844,6 +852,15 @@
   collectVitals();
   flushRetries();
   if (!pendingHadPageview) pageview();
+
+  // The survey widget is a separate file so sites without surveys never pay for it.
+  if (SURVEYS && !optedOut()) {
+    window.__pulse_survey_config = { api: API, id: PROJECT_ID, persistent: PERSISTENT };
+    var widget = document.createElement('script');
+    widget.src = SCRIPT_ORIGIN + '/s.js';
+    widget.async = true;
+    (document.head || document.documentElement).appendChild(widget);
+  }
 
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('scroll', onActivity, { passive: true });
