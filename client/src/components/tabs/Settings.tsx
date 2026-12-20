@@ -7,6 +7,7 @@ import { api } from '../../api';
 import { useAsync } from '../../lib/useReport';
 import { formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, Spinner, Pill, DataTable } from '../ui';
+import EmailReports from '../EmailReports';
 
 /** Common IANA zones, plus whatever the browser reports, so the list is short but useful. */
 const TIMEZONES = Array.from(new Set([
@@ -43,6 +44,7 @@ export default function Settings({ projectId, state, canEdit, isOwner, onProject
       {isOwner && <ApiKeys projectId={projectId} />}
       <Goals projectId={projectId} state={state} canEdit={canEdit} />
       <Alerts projectId={projectId} canEdit={canEdit} />
+      <EmailReports projectId={projectId} />
       {isOwner && <Team projectId={projectId} />}
       {isOwner && <Sharing projectId={projectId} project={project} onSaved={detail.reload} />}
       {isOwner && <DangerZone projectId={projectId} onChanged={onProjectChange} />}

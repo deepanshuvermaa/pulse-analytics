@@ -168,6 +168,10 @@ export const api = {
   createGoal: (id: string, data: unknown) => json(`/goals/${id}`, { method: 'POST', body: JSON.stringify(data) }),
   deleteGoal: (id: string, goalId: string) => json(`/goals/${id}/${goalId}`, { method: 'DELETE' }),
   goalReport: (id: string, q: Query = {}) => json(`/goals/${id}/report${toQueryString(q)}`),
+  getReportSubscription: (id: string) => json(`/reports/${id}`),
+  setReportSubscription: (id: string, frequency: 'off' | 'weekly' | 'monthly') =>
+    json(`/reports/${id}`, { method: 'PUT', body: JSON.stringify({ frequency }) }),
+  sendTestReport: (id: string) => json(`/reports/${id}/test`, { method: 'POST' }),
   getSegments: (id: string) => json(`/segments/${id}`),
   createSegment: (id: string, data: { name: string; filters: Record<string, string> }) =>
     json(`/segments/${id}`, { method: 'POST', body: JSON.stringify(data) }),

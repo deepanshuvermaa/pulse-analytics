@@ -106,7 +106,12 @@ export const env = {
   /** Free-plan project cap for non-admin users. */
   MAX_PROJECTS_FREE: int('MAX_PROJECTS_FREE', 5),
 
-  /** Optional email delivery. Alerts and password reset stay local-only until this is set. */
+  /**
+   * Optional email delivery for alerts, password reset and scheduled reports.
+   * SMTP_URL (e.g. smtps://user:app-password@smtp.gmail.com:465) works with any
+   * mailbox; RESEND_API_KEY is the alternative. Without either, mail is not sent.
+   */
+  SMTP_URL: process.env.SMTP_URL || '',
   RESEND_API_KEY: process.env.RESEND_API_KEY || '',
   MAIL_FROM: process.env.MAIL_FROM || 'Pulse Analytics <noreply@localhost>',
   /** Public origin used in password-reset links. */

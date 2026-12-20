@@ -724,5 +724,16 @@ async function createFeatureTables(sql: Sql): Promise<void> {
       created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_segments_project ON segments(project_id);
+
+    CREATE TABLE IF NOT EXISTS report_subscriptions (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      frequency VARCHAR(8) NOT NULL,
+      last_sent_period VARCHAR(16),
+      unsub_token VARCHAR(64) NOT NULL UNIQUE,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+      UNIQUE (project_id, user_id)
+    );
   `);
 }

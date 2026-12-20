@@ -14,6 +14,7 @@ import { assertPublicHttpUrl } from '../lib/ssrf.js';
 import { countChangeP, twoProportionP, isSignificant } from '../lib/stats.js';
 import { sendMail, mailConfigured } from '../lib/mail.js';
 import { runDataQualityCheck } from '../lib/data-quality.js';
+import { runReportPass } from '../lib/email-reports.js';
 import { ensureFreshRollup } from './rollup.js';
 
 const REFIRE_COOLDOWN_HOURS = 6;
@@ -226,6 +227,7 @@ export function startAlertWorker(): void {
     try {
       await runAlertPass();
       await runDataQualityCheck();
+      await runReportPass();
     } catch (e) {
       console.error('[alerts] pass failed:', e instanceof Error ? e.message : e);
     } finally {

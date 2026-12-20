@@ -508,6 +508,21 @@ export const segments = pgTable('segments', {
   projectIdx: index('idx_segments_project').on(t.projectId),
 }));
 
+/** A member's own weekly or monthly email report for one project. */
+export const reportSubscriptions = pgTable('report_subscriptions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  /** 'weekly' | 'monthly' */
+  frequency: varchar('frequency', { length: 8 }).notNull(),
+  /** Period key last delivered (`W:2026-12-14`, `M:2026-11`); makes sending idempotent. */
+  lastSentPeriod: varchar('last_sent_period', { length: 16 }),
+  unsubToken: varchar('unsub_token', { length: 64 }).notNull().unique(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  projectUserIdx: uniqueIndex('report_subscriptions_project_id_user_id_key').on(t.projectId, t.userId),
+}));
+
 // ═══════════════════════════════════════════════════════════
 // RELATIONS
 // ═══════════════════════════════════════════════════════════
