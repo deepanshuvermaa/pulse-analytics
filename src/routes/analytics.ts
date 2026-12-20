@@ -23,6 +23,7 @@ import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
 import { interactions, scrollMap } from '../lib/interactions.js';
 import { activeUsers } from '../lib/active-users.js';
+import { attribution, ATTRIBUTION_DIMENSIONS, type AttributionDimension } from '../lib/attribution.js';
 import { eventProperties, eventPropertyBreakdown, PROP_KEY } from '../lib/event-props.js';
 import { listSessions, sessionTimeline, SESSION_FLAGS, type SessionFlag } from '../lib/sessions-explorer.js';
 
@@ -278,6 +279,20 @@ analytics.get('/:projectId/active-users', async (c) => {
   const data = await cached(keyFor('active-users'), await rangeCacheOpen(project.id, range), () =>
     activeUsers(project.id, range, project.identityMode));
   return c.json({ ...meta(range, filters), filtersIgnored: true, ...data });
+});
+
+/** Credit for conversions by channel, source or campaign under five models, plus top paths. */
+analytics.get('/:projectId/attribution', async (c) => {
+  const project = c.get('project');
+  const { range, filters, keyFor } = context(c, project);
+  const dimParam = c.req.query('dimension') ?? 'channel';
+  const dimension: AttributionDimension = dimParam in ATTRIBUTION_DIMENSIONS ? (dimParam as AttributionDimension) : 'channel';
+  const lookbackDays = Math.min(Math.max(Math.round(Number(c.req.query('lookback')) || 30), 1), 90);
+  const goalParam = c.req.query('goalId');
+  const goalId = goalParam && /^[0-9a-f-]{36}$/i.test(goalParam) ? goalParam : undefined;
+  const data = await cached(keyFor('attribution', { dimension, lookbackDays, goal: goalId ?? 'any' }), await rangeCacheOpen(project.id, range), () =>
+    attribution(project.id, range, filters, project.identityMode, { goalId, dimension, lookbackDays }));
+  return c.json({ ...meta(range, filters), goalId: goalId ?? null, ...data });
 });
 
 /** Why a cohort fails to convert, without picking a specific exit page first. */

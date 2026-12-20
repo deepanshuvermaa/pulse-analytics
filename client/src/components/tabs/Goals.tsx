@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { Target, Plus, Trash2 } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Target, Plus } from 'lucide-react';
 import { api } from '../../api';
 import { useAsync } from '../../lib/useReport';
 import { formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, Spinner, DataTable, StatCard } from '../ui';
 import { goalMatchLabel } from './Settings';
+import Attribution from './Attribution';
 
 /**
  * Dedicated Goals tab.
@@ -13,6 +15,7 @@ import { goalMatchLabel } from './Settings';
  * a conversion-rate summary that the Settings form cannot easily show.
  */
 export default function Goals({ projectId, state, canEdit: _canEdit }: { projectId: string; state: QueryState; canEdit: boolean }) {
+  const [params, setParams] = useSearchParams();
   const list = useAsync(() => api.getGoals(projectId), [projectId]);
   const report = useAsync(() => api.goalReport(projectId, state.query), [projectId, state.signature]);
 
@@ -36,13 +39,13 @@ export default function Goals({ projectId, state, canEdit: _canEdit }: { project
       <Panel
         title="Goals"
         action={
-          <a
-            href="#"
-            onClick={(e) => { e.preventDefault(); alert('Manage goals in the Setup tab.'); }}
+          <button
+            type="button"
+            onClick={() => { const next = new URLSearchParams(params); next.set('tab', 'settings'); setParams(next); }}
             className="text-xs font-medium text-forest-muted hover:text-forest inline-flex items-center gap-1"
           >
-            <Plus className="w-3.5 h-3.5" /> Manage
-          </a>
+            <Plus className="w-3.5 h-3.5" /> Manage in Setup
+          </button>
         }
       >
         {goals.length === 0 ? (
@@ -78,12 +81,8 @@ export default function Goals({ projectId, state, canEdit: _canEdit }: { project
       </Panel>
 
       {report.loading && !report.data ? <Spinner /> : null}
+
+      {goals.length > 0 && <Attribution projectId={projectId} state={state} goals={goals} />}
     </div>
   );
-}
-
-export function _deleteGoal(_id: string) {
-  // Helper kept here so the file is not accidentally tree-shaken.
-  void _id;
-  void Trash2;
 }
