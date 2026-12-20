@@ -57,6 +57,11 @@ export default function Auth({ mode, onAuth }: { mode: 'login' | 'signup'; onAut
               {loading ? '...' : mode === 'login' ? 'Sign In' : 'Create Account'}
             </button>
           </form>
+          {mode === 'login' && (
+            <p className="text-center text-sm text-forest-muted mt-3">
+              <Link to="/reset" className="font-semibold text-meadow-600 hover:text-meadow-700">Forgot password?</Link>
+            </p>
+          )}
           <p className="text-center text-sm text-forest-muted mt-6">
             {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
             <Link to={mode === 'login' ? '/signup' : '/login'} className="font-semibold text-meadow-600 hover:text-meadow-700">

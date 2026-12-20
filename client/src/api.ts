@@ -104,6 +104,8 @@ export const api = {
   // Auth
   register: (data: unknown) => request('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
   login: (data: unknown) => request('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
+  forgot: (data: unknown) => request('/auth/forgot', { method: 'POST', body: JSON.stringify(data) }),
+  resetPassword: (data: unknown) => request('/auth/reset', { method: 'POST', body: JSON.stringify(data) }),
   me: () => json('/auth/me'),
   logout: () => {
     const rt = localStorage.getItem('refreshToken');
