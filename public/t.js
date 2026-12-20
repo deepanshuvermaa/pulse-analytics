@@ -25,6 +25,7 @@
  *   pulse('identify', 'user_123')
  *   pulse('pageview')
  *   pulse('404')                mark the current page as not found
+ *   pulse('variant', 'hero-copy', ['control', 'bold'])   A/B variant for this visitor
  *   pulse('opt_out') / pulse('opt_in')
  */
 (function (window, document) {
@@ -56,6 +57,7 @@
 
   var OPT_OUT_KEY = '_pulse_opt_out';
   var DURABLE_KEY = '_pulse_did';
+  var TAB_KEY = '_pulse_tab';
   var RETRY_KEY = '_pulse_retry';
 
   // ── Guards ────────────────────────────────────────────────
@@ -723,12 +725,69 @@
     track('performance', vitals);
   }
 
+  // ── Experiments ───────────────────────────────────────────
+  // pulse('variant', key, variants) returns this visitor's variant and records
+  // one exposure per page load. Assignment is a hash, so the same visitor always
+  // gets the same variant: keyed on the identify() id, else the durable id
+  // (persistent mode), else a per-tab id (cookieless mode: stable per tab only).
+
+  var exposed = {};
+
+  function hashString(text) {
+    var h = 0x811c9dc5; // FNV-1a
+    for (var i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    // FNV's low bits are just the parity of the input; `% variants` reads exactly
+    // those, so mix with the murmur3 finaliser before using them.
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return h >>> 0;
+  }
+
+  function assignmentUnit() {
+    if (userId) return 'u:' + userId;
+    var durable = durableId();
+    if (durable) return durable;
+    try {
+      var tab = sessionStorage.getItem(TAB_KEY);
+      if (!tab) {
+        tab = 't' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        sessionStorage.setItem(TAB_KEY, tab);
+      }
+      return tab;
+    } catch (e) {
+      // No storage: random per page load is inconsistent but never biased.
+      return 'r' + Math.random();
+    }
+  }
+
+  function variant(key, variants, callback) {
+    var list = (variants && variants.length ? variants : ['control', 'test']).slice(0, 4).map(String);
+    key = String(key || '').slice(0, 64);
+    var chosen = key ? list[hashString(assignmentUnit() + ':' + key) % list.length] : list[0];
+    if (key && !exposed[key]) {
+      exposed[key] = true;
+      track('exposure', { experiment: key, variant: chosen });
+    }
+    if (typeof callback === 'function') {
+      try { callback(chosen); } catch (e) { /* the site's callback is not our failure */ }
+    }
+    return chosen;
+  }
+
   // ── Public API ────────────────────────────────────────────
 
   function pulse(command) {
     var args = Array.prototype.slice.call(arguments, 1);
 
     switch (command) {
+      case 'variant':
+        return variant(args[0], args[1], args[2]);
       case 'event':
         track('custom', args[1] || null, args[0]);
         break;

@@ -172,6 +172,13 @@ export const api = {
   setReportSubscription: (id: string, frequency: 'off' | 'weekly' | 'monthly') =>
     json(`/reports/${id}`, { method: 'PUT', body: JSON.stringify({ frequency }) }),
   sendTestReport: (id: string) => json(`/reports/${id}/test`, { method: 'POST' }),
+  getExperiments: (id: string) => json(`/experiments/${id}`),
+  createExperiment: (id: string, data: { name: string; key: string; variants: string[]; goalId?: string | null }) =>
+    json(`/experiments/${id}`, { method: 'POST', body: JSON.stringify(data) }),
+  updateExperiment: (id: string, experimentId: string, data: { status?: 'running' | 'stopped'; goalId?: string | null }) =>
+    json(`/experiments/${id}/${experimentId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteExperiment: (id: string, experimentId: string) => json(`/experiments/${id}/${experimentId}`, { method: 'DELETE' }),
+  experimentReport: (id: string, experimentId: string) => json(`/experiments/${id}/${experimentId}/report`),
   getSegments: (id: string) => json(`/segments/${id}`),
   createSegment: (id: string, data: { name: string; filters: Record<string, string> }) =>
     json(`/segments/${id}`, { method: 'POST', body: JSON.stringify(data) }),

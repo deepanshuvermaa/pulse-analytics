@@ -109,7 +109,7 @@ export const events = pgTable('events', {
 
   /** pageview | custom | click | rage_click | dead_click | js_error | performance
    *  | form_start | form_submit | form_abandon | quick_back | scroll | session_end
-   *  | outbound | download | site_search | not_found */
+   *  | outbound | download | site_search | not_found | exposure */
   type: varchar('type', { length: 30 }).notNull(),
   /** Custom event name, for type = 'custom'. */
   name: varchar('name', { length: 120 }),
@@ -506,6 +506,25 @@ export const segments = pgTable('segments', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, (t) => ({
   projectIdx: index('idx_segments_project').on(t.projectId),
+}));
+
+/** An A/B test: the site calls pulse('variant', key, variants) and Pulse measures the goal. */
+export const experiments = pgTable('experiments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  /** The key the site passes to pulse('variant', key, ...). */
+  key: varchar('key', { length: 64 }).notNull(),
+  name: varchar('name', { length: 120 }).notNull(),
+  /** Variant names in order; the first is the control. */
+  variants: jsonb('variants').$type<string[]>().notNull(),
+  goalId: uuid('goal_id').references(() => goals.id, { onDelete: 'set null' }),
+  /** 'running' | 'stopped' */
+  status: varchar('status', { length: 12 }).default('running').notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+  stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  projectKeyIdx: uniqueIndex('experiments_project_id_key_key').on(t.projectId, t.key),
 }));
 
 /** A member's own weekly or monthly email report for one project. */

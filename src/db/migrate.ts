@@ -725,6 +725,20 @@ async function createFeatureTables(sql: Sql): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS idx_segments_project ON segments(project_id);
 
+    CREATE TABLE IF NOT EXISTS experiments (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      key VARCHAR(64) NOT NULL,
+      name VARCHAR(120) NOT NULL,
+      variants JSONB NOT NULL,
+      goal_id UUID REFERENCES goals(id) ON DELETE SET NULL,
+      status VARCHAR(12) DEFAULT 'running' NOT NULL,
+      started_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+      stopped_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
+      UNIQUE (project_id, key)
+    );
+
     CREATE TABLE IF NOT EXISTS report_subscriptions (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

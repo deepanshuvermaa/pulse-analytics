@@ -214,6 +214,35 @@ describe('tracker semantics', () => {
     document.body.innerHTML = '';
   });
 
+  it('assigns a stable variant per visitor and records one exposure', async () => {
+    install();
+    const pulse = (window as unknown as { pulse: (...a: unknown[]) => string }).pulse;
+    pulse('identify', 'user-42');
+    const first = pulse('variant', 'hero', ['control', 'bold']);
+    const again = pulse('variant', 'hero', ['control', 'bold']);
+    expect(['control', 'bold']).toContain(first);
+    expect(again).toBe(first);
+    let seen = '';
+    pulse('variant', 'hero', ['control', 'bold'], (v: string) => { seen = v; });
+    expect(seen).toBe(first);
+    vi.advanceTimersByTime(3500);
+    const exposures = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'exposure');
+    expect(exposures).toHaveLength(1);
+    expect(exposures[0].props).toEqual({ experiment: 'hero', variant: first });
+  });
+
+  it('splits many visitors roughly evenly across variants', () => {
+    install();
+    const pulse = (window as unknown as { pulse: (...a: unknown[]) => string }).pulse;
+    const counts: Record<string, number> = { a: 0, b: 0 };
+    for (let i = 0; i < 2000; i++) {
+      pulse('identify', `visitor-${i}`);
+      counts[pulse('variant', 'split', ['a', 'b'])]++;
+    }
+    expect(counts.a).toBeGreaterThan(900);
+    expect(counts.b).toBeGreaterThan(900);
+  });
+
   it('flags a 404 from the navigation response status', async () => {
     const original = performance.getEntriesByType;
     performance.getEntriesByType = ((type: string) =>
