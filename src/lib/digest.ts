@@ -10,11 +10,11 @@
  * evidence rather than paraphrase a score it cannot check.
  */
 
-import { db } from '../db/index.js';
-import { sql } from 'drizzle-orm';
 import { summary, pages, breakdown, performance, type Summary } from './reports.js';
 import { exitPages, frustrationByPage } from './insights.js';
-import { pctChange, type ResolvedRange } from './time.js';
+import { addDays, pctChange, toDayRange, type ResolvedRange } from './time.js';
+import { countChangeP, twoProportionP, isSignificant } from './stats.js';
+import { errorsInRange } from './errors-report.js';
 import type { Filters } from './filters.js';
 import type { Project } from './types.js';
 
@@ -77,56 +77,57 @@ export async function buildDigest(
     frustrationByPage(project.id, range, EMPTY_FILTERS, 10),
   ]);
 
+  const compareCurrent = range.compare?.completeDays && range.isOpen && range.fromDate < range.toDate
+    ? toDayRange(range.fromDate, addDays(range.toDate, -1), range.tz)
+    : range;
+  const currentForDelta = compareCurrent === range ? current : await summary(project.id, compareCurrent, EMPTY_FILTERS);
+
   const previous: Summary | null = range.compare
     ? await summary(project.id, range.compare, EMPTY_FILTERS)
     : null;
 
-  const errors = (await db.execute(sql`
-    SELECT message, count, affected_sessions, sample_path
-    FROM error_groups
-    WHERE project_id = ${project.id} AND resolved = FALSE
-      AND last_seen_at >= ${range.fromIso}::timestamptz AND last_seen_at < ${range.toIso}::timestamptz
-    ORDER BY affected_sessions DESC, count DESC
-    LIMIT 5
-  `)) as unknown as Array<Record<string, unknown>>;
+  const errorReport = await errorsInRange(project.id, range, { includeResolved: false, limit: 5 });
+  const errors = errorReport.errors;
 
   const findings: Finding[] = [];
-  const visitorsChange = previous ? pctChange(current.visitors, previous.visitors) : null;
+  const visitorsChange = previous ? pctChange(currentForDelta.visitors, previous.visitors) : null;
+  const trafficP = previous ? countChangeP(currentForDelta.visitors, previous.visitors) : 1;
 
   // ── Traffic direction ─────────────────────────────────────
-  if (previous && visitorsChange !== null) {
+  if (previous && visitorsChange !== null && isSignificant(trafficP) && currentForDelta.sessions >= T.minExitSessions) {
     if (visitorsChange >= T.trafficMovePct) {
       findings.push({
         kind: 'win',
         code: 'traffic_up',
         headline: `Visitors are up ${visitorsChange}% versus the previous period.`,
-        detail: `${current.visitors} visitors this period against ${previous.visitors} in the ${range.compare!.fromDate} to ${range.compare!.toDate} window.`,
+        detail: `${currentForDelta.visitors} visitors this period against ${previous.visitors} in the ${range.compare!.fromDate} to ${range.compare!.toDate} window.`,
         severity: 2,
-        evidence: { current: current.visitors, previous: previous.visitors, changePct: visitorsChange },
+        evidence: { current: currentForDelta.visitors, previous: previous.visitors, changePct: visitorsChange, p: trafficP },
       });
     } else if (visitorsChange <= -T.trafficMovePct) {
       findings.push({
         kind: 'problem',
         code: 'traffic_down',
         headline: `Visitors are down ${Math.abs(visitorsChange)}% versus the previous period.`,
-        detail: `${current.visitors} visitors this period against ${previous.visitors} previously. Check whether a top source dropped off.`,
+        detail: `${currentForDelta.visitors} visitors this period against ${previous.visitors} previously. Check whether a top source dropped off.`,
         severity: 4,
-        evidence: { current: current.visitors, previous: previous.visitors, changePct: visitorsChange },
+        evidence: { current: currentForDelta.visitors, previous: previous.visitors, changePct: visitorsChange, p: trafficP },
       });
     }
   }
 
   // ── Conversion ────────────────────────────────────────────
-  if (previous && previous.conversionRate > 0) {
-    const change = pctChange(current.conversionRate, previous.conversionRate);
-    if (change !== null && change <= -T.trafficMovePct) {
+  if (previous && previous.sessions >= T.minExitSessions && currentForDelta.sessions >= T.minExitSessions) {
+    const change = pctChange(currentForDelta.conversionRate, previous.conversionRate);
+    const p = twoProportionP(currentForDelta.conversions, currentForDelta.sessions, previous.conversions, previous.sessions);
+    if (change !== null && change <= -T.trafficMovePct && isSignificant(p)) {
       findings.push({
         kind: 'problem',
         code: 'conversion_down',
-        headline: `Conversion rate fell ${Math.abs(change)}%, from ${previous.conversionRate}% to ${current.conversionRate}%.`,
-        detail: `${current.conversions} conversions from ${current.sessions} sessions.`,
+        headline: `Conversion rate fell ${Math.abs(change)}%, from ${previous.conversionRate}% to ${currentForDelta.conversionRate}%.`,
+        detail: `${currentForDelta.conversions} conversions from ${currentForDelta.sessions} sessions (p=${p.toFixed(3)}).`,
         severity: 5,
-        evidence: { current: current.conversionRate, previous: previous.conversionRate, changePct: change },
+        evidence: { current: currentForDelta.conversionRate, previous: previous.conversionRate, changePct: change, p, sessions: currentForDelta.sessions },
       });
     }
   }
@@ -177,18 +178,18 @@ export async function buildDigest(
 
   // ── Errors ────────────────────────────────────────────────
   const topError = errors[0];
-  if (topError && Number(topError.affected_sessions ?? 0) >= T.minErrorSessions) {
+  if (topError && topError.affectedSessions >= T.minErrorSessions) {
     findings.push({
       kind: 'problem',
       code: 'javascript_errors',
-      headline: `A JavaScript error is affecting ${topError.affected_sessions} sessions.`,
-      detail: `"${String(topError.message).slice(0, 200)}" seen ${topError.count} times${topError.sample_path ? `, for example on ${topError.sample_path}` : ''}.`,
+      headline: `A JavaScript error is affecting ${topError.affectedSessions} sessions.`,
+      detail: `"${String(topError.message).slice(0, 200)}" seen ${topError.count} times${topError.samplePath ? `, for example on ${topError.samplePath}` : ''}.`,
       severity: 5,
       evidence: {
         message: topError.message,
-        count: Number(topError.count ?? 0),
-        affectedSessions: Number(topError.affected_sessions ?? 0),
-        samplePath: topError.sample_path,
+        count: topError.count,
+        affectedSessions: topError.affectedSessions,
+        samplePath: topError.samplePath,
       },
     });
   }

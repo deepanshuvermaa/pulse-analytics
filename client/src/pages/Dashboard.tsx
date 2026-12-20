@@ -99,6 +99,17 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         </div>
       </div>
 
+      {(tab === 'retention' || tab === 'errors') && state.filters.length > 0 && (
+        <p className="mb-4 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2">
+          Segment filters are not applied on this tab.
+        </p>
+      )}
+      {state.filters.some((f) => f.key === 'path') && (
+        <p className="mb-4 text-xs text-forest-muted">
+          Page filter: sessions that viewed this path. Pageviews count views of that path.
+        </p>
+      )}
+
       <div className="flex gap-1.5 mb-6 overflow-x-auto pb-1 -mx-1 px-1">
         {TABS.map((t) => (
           <button
@@ -116,7 +127,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
       </div>
 
       <div key={`${tab}-${reloadKey}`}>
-        {tab === 'overview' && <Overview projectId={id} state={state} />}
+        {tab === 'overview' && <Overview projectId={id} state={state} identityMode={project.identityMode} />}
         {tab === 'behaviour' && <Behaviour projectId={id} state={state} />}
         {tab === 'funnels' && <Funnels projectId={id} state={state} canEdit={canEdit} />}
         {tab === 'retention' && <Retention projectId={id} state={state} />}
@@ -130,7 +141,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         {tab === 'performance' && <Performance projectId={id} state={state} />}
         {tab === 'errors' && <Errors projectId={id} state={state} canEdit={canEdit} />}
         {tab === 'goals' && <Goals projectId={id} state={state} canEdit={canEdit} />}
-        {tab === 'alerts' && <Alerts projectId={id} state={state} canEdit={canEdit} />}
+        {tab === 'alerts' && <Alerts projectId={id} state={state} canEdit={isOwner} />}
         {tab === 'settings' && (
           <Settings
             projectId={id}

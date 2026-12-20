@@ -29,7 +29,17 @@ export const MAX_FUNNEL_STEPS = 8;
 /** Predicate for one funnel step, fully parameterised. */
 function stepPredicate(step: FunnelStep): SQL {
   if (step.kind === 'event') {
-    return sql`(e.type = 'custom' AND e.name = ${step.value})`;
+    const v = step.value;
+    switch (step.matchType) {
+      case 'contains':
+        return sql`(e.type = 'custom' AND POSITION(${v} IN COALESCE(e.name, '')) > 0)`;
+      case 'starts_with':
+        return sql`(e.type = 'custom' AND LEFT(COALESCE(e.name, ''), ${v.length}) = ${v})`;
+      case 'regex':
+        return sql`(e.type = 'custom' AND COALESCE(e.name, '') ~ ${v})`;
+      default:
+        return sql`(e.type = 'custom' AND e.name = ${v})`;
+    }
   }
   const v = step.value;
   switch (step.matchType) {
@@ -88,7 +98,7 @@ export interface FunnelResult {
  * `sN` requires `sN-1` to have happened first and the whole thing to fit in the
  * conversion window.
  */
-function buildChain(projectId: string, range: DayRange, filters: Filters, steps: FunnelStep[], windowHours: number) {
+function buildChain(projectId: string, range: DayRange, filters: Filters, steps: FunnelStep[], windowHours: number, strictOrder = false) {
   const windowExpr = sql.raw(`interval '${Math.max(1, Math.min(windowHours, 24 * 90))} hours'`);
   const segment = sessionConditions(filters);
 
@@ -97,11 +107,11 @@ function buildChain(projectId: string, range: DayRange, filters: Filters, steps:
     s0 AS (
       SELECT e.visitor_id, MIN(e.timestamp) AS t
       FROM events e
-      JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
+      LEFT JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
       WHERE e.project_id = ${projectId}
         AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
         AND ${stepPredicate(steps[0])}
-        AND ${segment}
+        AND (s.session_id IS NULL OR (${segment}))
       GROUP BY e.visitor_id
     )`;
 
@@ -117,6 +127,13 @@ function buildChain(projectId: string, range: DayRange, filters: Filters, steps:
         AND e.timestamp >= p.t
         AND e.timestamp <= (SELECT t FROM s0 WHERE s0.visitor_id = e.visitor_id) + ${windowExpr}
         AND ${stepPredicate(steps[i])}
+        ${strictOrder ? sql`AND NOT EXISTS (
+          SELECT 1 FROM events mid
+          WHERE mid.project_id = ${projectId}
+            AND mid.visitor_id = e.visitor_id
+            AND mid.timestamp > p.t AND mid.timestamp < e.timestamp
+            AND mid.type IN ('pageview', 'custom')
+        )` : sql``}
       GROUP BY e.visitor_id
     )`;
   }
@@ -128,13 +145,13 @@ export async function computeFunnel(
   projectId: string,
   range: DayRange,
   filters: Filters,
-  definition: { steps: FunnelStep[]; windowHours: number },
+  definition: { steps: FunnelStep[]; windowHours: number; strictOrder?: boolean },
   breakdownBy?: string,
 ): Promise<FunnelResult> {
   const steps = definition.steps.slice(0, MAX_FUNNEL_STEPS);
   if (steps.length < 2) throw new Error('A funnel needs at least two steps');
 
-  const chain = buildChain(projectId, range, filters, steps, definition.windowHours);
+  const chain = buildChain(projectId, range, filters, steps, definition.windowHours, !!definition.strictOrder);
 
   // Counts and median time-between for every step in one query.
   const selects: SQL[] = [];
@@ -208,12 +225,12 @@ async function funnelBreakdown(
   projectId: string,
   range: DayRange,
   filters: Filters,
-  definition: { steps: FunnelStep[]; windowHours: number },
+  definition: { steps: FunnelStep[]; windowHours: number; strictOrder?: boolean },
   breakdownBy: string,
 ) {
   const steps = definition.steps.slice(0, MAX_FUNNEL_STEPS);
   const column = sql.raw(BREAKDOWN_COLUMNS[breakdownBy]);
-  const chain = buildChain(projectId, range, filters, steps, definition.windowHours);
+  const chain = buildChain(projectId, range, filters, steps, definition.windowHours, !!definition.strictOrder);
 
   // Attribute each visitor to the dimension value of their earliest session in range.
   const dims = sql`

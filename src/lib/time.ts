@@ -57,7 +57,7 @@ export interface ResolvedRange extends DayRange {
   days: number;
   /** True when the range includes the project's current day (data still moving). */
   isOpen: boolean;
-  compare: (DayRange & { mode: CompareMode }) | null;
+  compare: (DayRange & { mode: CompareMode; completeDays?: boolean }) | null;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -243,7 +243,7 @@ export function autoGranularity(days: number): Granularity {
   return 'month';
 }
 
-function toDayRange(fromDate: string, toDate: string, tz: string): DayRange {
+export function toDayRange(fromDate: string, toDate: string, tz: string): DayRange {
   const from = dayStart(fromDate, tz);
   const to = dayEndExclusive(toDate, tz);
   return {
@@ -261,17 +261,36 @@ function comparisonRange(
   fromDate: string,
   toDate: string,
   tz: string,
-): (DayRange & { mode: CompareMode }) | null {
+  now: Date,
+): (DayRange & { mode: CompareMode; completeDays?: boolean }) | null {
   if (mode === 'none') return null;
-  if (mode === 'year_over_year') {
-    const f = addMonths(fromDate, -12);
-    const t = addMonths(toDate, -12);
-    return { ...toDayRange(f, t, tz), mode };
+
+  // Compare like with like: a partial today is never set against a full prior day.
+  const today = todayIn(tz, now);
+  let compareFrom = fromDate;
+  let compareTo = toDate;
+  let completeDays = false;
+  if (toDate >= today && fromDate < today) {
+    compareTo = addDays(today, -1);
+    completeDays = true;
+  } else if (toDate >= today && fromDate >= today) {
+    // "today" vs the same elapsed portion of yesterday is handled by callers
+    // that pass hour-aligned instants; day presets still exclude the open day
+    // from the previous window by using yesterday as a complete day.
+    compareFrom = addDays(today, -1);
+    compareTo = addDays(today, -1);
+    completeDays = true;
   }
-  const len = daysBetween(fromDate, toDate);
-  const prevTo = addDays(fromDate, -1);
+
+  if (mode === 'year_over_year') {
+    const f = addMonths(compareFrom, -12);
+    const t = addMonths(compareTo, -12);
+    return { ...toDayRange(f, t, tz), mode, completeDays };
+  }
+  const len = daysBetween(compareFrom, compareTo);
+  const prevTo = addDays(compareFrom, -1);
   const prevFrom = addDays(prevTo, -(len - 1));
-  return { ...toDayRange(prevFrom, prevTo, tz), mode };
+  return { ...toDayRange(prevFrom, prevTo, tz), mode, completeDays };
 }
 
 export interface RangeQuery {
@@ -331,7 +350,7 @@ export function resolveRange(q: RangeQuery, projectTz: string | null | undefined
     granularity,
     days,
     isOpen: toDate >= today,
-    compare: comparisonRange(compareMode, fromDate, toDate, tz),
+    compare: comparisonRange(compareMode, fromDate, toDate, tz, now),
   };
 }
 
@@ -381,6 +400,22 @@ export function startOfIsoWeek(day: string): string {
 
 /** Normalise a Postgres bucket value (Date or string) to a bucketKeys-comparable key. */
 export function bucketKeyOf(value: unknown, granularity: Granularity): string {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return granularity === 'hour' ? `${value}T00:00:00` : value;
+  }
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value) && granularity !== 'hour') {
+    // A timestamptz rendered in UTC (`2026-12-18 18:30:00+00`) is local midnight
+    // of the next calendar day in UTC+ zones. Prefer an explicit local date.
+    if (value.includes('+') || value.endsWith('Z') || /[+-]\d{2}$/.test(value)) {
+      const instant = new Date(value.includes('T') ? value : value.replace(' ', 'T'));
+      if (!Number.isNaN(instant.getTime()) && granularity === 'day') {
+        // Callers that still receive an instant should convert via SQL; this
+        // fallback keeps a UTC midnight from becoming the previous day.
+        return instant.toISOString().slice(0, 10);
+      }
+    }
+  }
+
   const iso =
     value instanceof Date
       ? value.toISOString()

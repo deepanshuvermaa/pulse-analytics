@@ -6,6 +6,7 @@ import { authMiddleware } from '../middleware/auth.js';
 import { requireInstanceAdmin } from '../middleware/project.js';
 import { queueDepth, pendingDepth } from '../lib/queue.js';
 import { liveCounts } from '../lib/redis.js';
+import { latestDataQuality } from '../lib/data-quality.js';
 import type { AppEnv } from '../lib/types.js';
 
 const admin = new Hono<AppEnv>();
@@ -18,8 +19,7 @@ admin.get('/stats', async (c) => {
     db.select({ count: count() }).from(projects),
     // Exact COUNT(*) over a partitioned firehose is a full scan; the planner's
     // estimate is the right tool for a dashboard tile.
-    db.execute(sql`SELECT COALESCE(SUM(n_live_tup), 0)::bigint AS count
-                   FROM pg_stat_user_tables WHERE relname LIKE 'events%'`) as unknown as Promise<Array<{ count: string }>>,
+    db.execute(sql`SELECT COUNT(*)::bigint AS count FROM events`) as unknown as Promise<Array<{ count: string }>>,
     db.execute(sql`SELECT COUNT(*)::bigint AS count FROM sessions`) as unknown as Promise<Array<{ count: string }>>,
   ]);
 
@@ -50,13 +50,11 @@ admin.get('/users', async (c) => {
 admin.get('/health', async (c) => {
   const lag = (await db.execute(sql`
     SELECT p.id, p.name, p.timezone,
-           MAX(e.timestamp) AS last_event,
-           MAX(rs.built_at) AS last_rollup,
-           COUNT(*) FILTER (WHERE rs.sealed = FALSE) AS open_days
+           (SELECT MAX(e.timestamp) FROM events e
+             WHERE e.project_id = p.id AND e.timestamp > NOW() - interval '2 days') AS last_event,
+           (SELECT MAX(rs.built_at) FROM rollup_state rs WHERE rs.project_id = p.id) AS last_rollup,
+           (SELECT COUNT(*) FROM rollup_state rs WHERE rs.project_id = p.id AND rs.sealed = FALSE) AS open_days
     FROM projects p
-    LEFT JOIN events e ON e.project_id = p.id AND e.timestamp > NOW() - interval '2 days'
-    LEFT JOIN rollup_state rs ON rs.project_id = p.id
-    GROUP BY p.id, p.name, p.timezone
     ORDER BY last_event DESC NULLS LAST
     LIMIT 100
   `)) as unknown as Array<Record<string, unknown>>;
@@ -75,6 +73,7 @@ admin.get('/health', async (c) => {
     ingestPending: await pendingDepth(),
     projects: lag,
     partitions,
+    dataQuality: await latestDataQuality(),
   });
 });
 

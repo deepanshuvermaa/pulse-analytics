@@ -14,6 +14,7 @@ import { exitPages, exitReasons, flow, segmentLift, frustrationByPage, formAband
 import { buildDigest } from '../lib/digest.js';
 import { buildExport, exportToMarkdown, leadsReport, revenueReport } from '../lib/ai-export.js';
 import { computeFunnel } from '../lib/funnel-engine.js';
+import { errorsInRange } from '../lib/errors-report.js';
 import { funnels, goals, alerts } from '../db/schema.js';
 import type { Project } from '../lib/types.js';
 
@@ -212,17 +213,8 @@ v1.get('/retention', async (c) => {
 
 v1.get('/errors', async (c) => {
   const { project, range } = ctx(c);
-  const rows = (await db.execute(sql`
-    SELECT fingerprint, message, source, line, sample_path, count,
-           affected_sessions, first_seen_at, last_seen_at, resolved
-    FROM error_groups
-    WHERE project_id = ${project.id}
-      AND last_seen_at >= ${range.fromIso}::timestamptz AND last_seen_at < ${range.toIso}::timestamptz
-      AND resolved = FALSE
-    ORDER BY affected_sessions DESC, count DESC
-    LIMIT 50
-  `)) as unknown as Array<Record<string, unknown>>;
-  return c.json({ range: rangeMeta(range), errors: rows });
+  const report = await errorsInRange(project.id, range, { includeResolved: false, limit: 50 });
+  return c.json({ range: rangeMeta(range), errors: report.errors, total: report.total, groups: report.groups });
 });
 
 v1.get('/funnels', async (c) => {
@@ -309,7 +301,8 @@ v1.get('/heatmap', async (c) => {
 
   const rows = (await db.execute(sql`
     SELECT (payload->>'dx')::float AS dx, (payload->>'dy')::float AS dy,
-           (payload->>'vw')::float AS vw, (payload->>'vh')::float AS vh
+           (payload->>'vw')::float AS vw, (payload->>'vh')::float AS vh,
+           (payload->>'dh')::float AS dh, (payload->>'dw')::float AS dw
     FROM events
     WHERE project_id = ${project.id} AND type = 'click' AND path = ${path}
       AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
@@ -319,9 +312,9 @@ v1.get('/heatmap', async (c) => {
   const points = rows.map((r) => {
     const dx = Number(r.dx ?? 0);
     const dy = Number(r.dy ?? 0);
-    const vw = Math.max(Number(r.vw ?? 0), 1);
-    const vh = Math.max(Number(r.vh ?? 0), 1);
-    return { x: Math.max(0, Math.min(1, dx / vw)), y: Math.max(0, Math.min(1, dy / vh)) };
+    const width = Math.max(Number(r.dw ?? 0), Number(r.vw ?? 0), 1);
+    const height = Math.max(Number(r.dh ?? 0), Number(r.vh ?? 0), 1);
+    return { x: Math.max(0, Math.min(1, dx / width)), y: Math.max(0, Math.min(1, dy / height)) };
   }).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
 
   return c.json({ range: rangeMeta(range), path, sample: points.length, points });

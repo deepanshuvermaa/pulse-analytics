@@ -4,8 +4,8 @@ import { sql } from 'drizzle-orm';
 import { authMiddleware } from '../middleware/auth.js';
 import { requireProject } from '../middleware/project.js';
 import { resolveRange, type ResolvedRange } from '../lib/time.js';
-import { parseFilters, filterFingerprint, type Filters } from '../lib/filters.js';
-import { cacheKey, cached } from '../lib/cache.js';
+import { parseFilters, filterFingerprint, omitFilters, hasAnyFilter, type Filters } from '../lib/filters.js';
+import { cacheKey, cached, rangeCacheOpen } from '../lib/cache.js';
 import { liveCount, livePages } from '../lib/redis.js';
 import {
   summaryWithComparison, timeseries, pages, breakdown, customEvents,
@@ -17,6 +17,8 @@ import {
 } from '../lib/insights.js';
 import type { AppEnv, Project } from '../lib/types.js';
 import { buildExport, exportToMarkdown } from '../lib/ai-export.js';
+import { errorsInRange } from '../lib/errors-report.js';
+import { invalidateProject } from '../lib/cache.js';
 
 const analytics = new Hono<AppEnv>();
 analytics.use('*', authMiddleware);
@@ -69,7 +71,7 @@ analytics.get('/:projectId/overview', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
 
-  const data = await cached(keyFor('overview'), range.isOpen, async () => {
+  const data = await cached(keyFor('overview'), (await rangeCacheOpen(project.id, range)), async () => {
     const [stats, series] = await Promise.all([
       summaryWithComparison(project.id, range, filters),
       timeseries(project.id, range, filters),
@@ -83,7 +85,7 @@ analytics.get('/:projectId/overview', async (c) => {
 analytics.get('/:projectId/timeseries', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
-  const series = await cached(keyFor('timeseries'), range.isOpen, () =>
+  const series = await cached(keyFor('timeseries'), (await rangeCacheOpen(project.id, range)), () =>
     timeseries(project.id, range, filters));
   return c.json({ ...meta(range, filters), series });
 });
@@ -92,7 +94,7 @@ analytics.get('/:projectId/pages', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
   const limit = Math.min(Number(c.req.query('limit')) || 100, 500);
-  const data = await cached(keyFor('pages', { limit }), range.isOpen, () =>
+  const data = await cached(keyFor('pages', { limit }), (await rangeCacheOpen(project.id, range)), () =>
     pages(project.id, range, filters, limit));
   return c.json({ ...meta(range, filters), data });
 });
@@ -105,7 +107,7 @@ analytics.get('/:projectId/breakdown/:dimension', async (c) => {
   }
   const { range, filters, keyFor } = context(c, project);
   const limit = Math.min(Number(c.req.query('limit')) || 50, 250);
-  const data = await cached(keyFor(`breakdown:${dimension}`, { limit }), range.isOpen, () =>
+  const data = await cached(keyFor(`breakdown:${dimension}`, { limit }), (await rangeCacheOpen(project.id, range)), () =>
     breakdown(project.id, range, filters, dimension, limit));
   return c.json({ ...meta(range, filters), dimension, data });
 });
@@ -115,7 +117,7 @@ analytics.get('/:projectId/audience', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
 
-  const data = await cached(keyFor('audience'), range.isOpen, async () => {
+  const data = await cached(keyFor('audience'), (await rangeCacheOpen(project.id, range)), async () => {
     const [channels, sources, referrers, devices, browsers, operatingSystems, countries] = await Promise.all([
       breakdown(project.id, range, filters, 'channel', 12),
       breakdown(project.id, range, filters, 'source', 25),
@@ -134,7 +136,7 @@ analytics.get('/:projectId/audience', async (c) => {
 analytics.get('/:projectId/campaigns', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
-  const data = await cached(keyFor('campaigns'), range.isOpen, async () => {
+  const data = await cached(keyFor('campaigns'), (await rangeCacheOpen(project.id, range)), async () => {
     const [sources, mediums, campaigns] = await Promise.all([
       breakdown(project.id, range, filters, 'utm_source', 25),
       breakdown(project.id, range, filters, 'utm_medium', 25),
@@ -148,7 +150,7 @@ analytics.get('/:projectId/campaigns', async (c) => {
 analytics.get('/:projectId/events', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
-  const data = await cached(keyFor('events'), range.isOpen, () =>
+  const data = await cached(keyFor('events'), (await rangeCacheOpen(project.id, range)), () =>
     customEvents(project.id, range, filters));
   return c.json({ ...meta(range, filters), data });
 });
@@ -156,7 +158,7 @@ analytics.get('/:projectId/events', async (c) => {
 analytics.get('/:projectId/performance', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
-  const data = await cached(keyFor('performance'), range.isOpen, () =>
+  const data = await cached(keyFor('performance'), (await rangeCacheOpen(project.id, range)), () =>
     performance(project.id, range, filters));
   return c.json({ ...meta(range, filters), ...data });
 });
@@ -169,7 +171,7 @@ analytics.get('/:projectId/exits', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
   const limit = Math.min(Number(c.req.query('limit')) || 25, 100);
-  const data = await cached(keyFor('exits', { limit }), range.isOpen, () =>
+  const data = await cached(keyFor('exits', { limit }), (await rangeCacheOpen(project.id, range)), () =>
     exitPages(project.id, range, filters, limit));
   return c.json({ ...meta(range, filters), data });
 });
@@ -182,7 +184,7 @@ analytics.get('/:projectId/flow', async (c) => {
   const direction = c.req.query('direction') === 'reverse' ? 'reverse' : 'forward';
   const minCount = Math.max(Number(c.req.query('minCount')) || 1, 1);
 
-  const data = await cached(keyFor('flow', { startPath, depth, direction, minCount }), range.isOpen, () =>
+  const data = await cached(keyFor('flow', { startPath, depth, direction, minCount }), (await rangeCacheOpen(project.id, range)), () =>
     flow(project.id, range, filters, { startPath, depth, direction, minCount }));
 
   return c.json({ ...meta(range, filters), startPath: startPath ?? null, direction, depth, ...data });
@@ -194,10 +196,11 @@ analytics.get('/:projectId/exit-reasons', async (c) => {
   if (!path) return c.json({ error: 'path query parameter is required' }, 400);
 
   const { range, filters, keyFor } = context(c, project);
-  const data = await cached(keyFor('exit-reasons', { path }), range.isOpen, async () => {
+  const scoped = omitFilters(filters, ['path', 'exitPath']);
+  const data = await cached(keyFor('exit-reasons', { path }), (await rangeCacheOpen(project.id, range)), async () => {
     const [report, lift] = await Promise.all([
-      exitReasons(project.id, range, filters, path),
-      segmentLift(project.id, range, filters, { exitPath: path }),
+      exitReasons(project.id, range, scoped, path),
+      segmentLift(project.id, range, scoped, { exitPath: path }),
     ]);
     return { ...report, segmentLift: lift };
   });
@@ -208,10 +211,10 @@ analytics.get('/:projectId/exit-reasons', async (c) => {
 analytics.get('/:projectId/frustration', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
-  const data = await cached(keyFor('frustration'), range.isOpen, async () => {
+  const data = await cached(keyFor('frustration'), (await rangeCacheOpen(project.id, range)), async () => {
     const [byPage, forms] = await Promise.all([
       frustrationByPage(project.id, range, filters),
-      formAbandonment(project.id, range),
+      formAbandonment(project.id, range, 20, filters),
     ]);
     return { byPage, forms };
   });
@@ -222,9 +225,9 @@ analytics.get('/:projectId/retention', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
   const period = c.req.query('period') === 'day' ? 'day' : 'week';
-  const data = await cached(keyFor('retention', { period }), range.isOpen, () =>
+  const data = await cached(keyFor('retention', { period }), (await rangeCacheOpen(project.id, range)), () =>
     retention(project.id, range, project.identityMode, period));
-  return c.json({ ...meta(range, filters), ...data });
+  return c.json({ ...meta(range, filters), filtersIgnored: true, ...data });
 });
 
 /** Why a cohort fails to convert, without picking a specific exit page first. */
@@ -232,8 +235,9 @@ analytics.get('/:projectId/lift', async (c) => {
   const project = c.get('project');
   const { range, filters, keyFor } = context(c, project);
   const exitPath = c.req.query('exitPath') || undefined;
-  const data = await cached(keyFor('lift', { exitPath }), range.isOpen, () =>
-    segmentLift(project.id, range, filters, exitPath ? { exitPath } : { notConverted: true }));
+  const scoped = omitFilters(filters, ['exitPath']);
+  const data = await cached(keyFor('lift', { exitPath }), (await rangeCacheOpen(project.id, range)), () =>
+    segmentLift(project.id, range, scoped, exitPath ? { exitPath } : { notConverted: true }));
   return c.json({ ...meta(range, filters), target: exitPath ?? 'non-converting sessions', data });
 });
 
@@ -246,46 +250,14 @@ analytics.get('/:projectId/errors', async (c) => {
   const { range, filters, keyFor } = context(c, project);
   const includeResolved = c.req.query('includeResolved') === 'true';
 
-  const data = await cached(keyFor('errors', { includeResolved }), range.isOpen, async () => {
-    const rows = (await db.execute(sql`
-      SELECT fingerprint, message, source, line, "column", stack, sample_path,
-             count, affected_sessions, first_seen_at, last_seen_at, resolved
-      FROM error_groups
-      WHERE project_id = ${project.id}
-        AND last_seen_at >= ${range.fromIso}::timestamptz AND last_seen_at < ${range.toIso}::timestamptz
-        ${includeResolved ? sql`` : sql`AND resolved = FALSE`}
-      ORDER BY count DESC
-      LIMIT 100
-    `)) as unknown as Array<Record<string, unknown>>;
+  const data = await cached(keyFor('errors', { includeResolved }), (await rangeCacheOpen(project.id, range)), () =>
+    errorsInRange(project.id, range, { includeResolved, limit: 100 }));
 
-    const [totals] = (await db.execute(sql`
-      SELECT COALESCE(SUM(count), 0) AS total, COUNT(*) AS groups
-      FROM error_groups
-      WHERE project_id = ${project.id}
-        AND last_seen_at >= ${range.fromIso}::timestamptz AND last_seen_at < ${range.toIso}::timestamptz
-    `)) as unknown as Array<Record<string, unknown>>;
-
-    return {
-      total: Number(totals?.total ?? 0),
-      groups: Number(totals?.groups ?? 0),
-      errors: rows.map((r) => ({
-        fingerprint: r.fingerprint,
-        message: r.message,
-        source: r.source,
-        line: r.line,
-        column: r.column,
-        stack: r.stack,
-        samplePath: r.sample_path,
-        count: Number(r.count ?? 0),
-        affectedSessions: Number(r.affected_sessions ?? 0),
-        firstSeenAt: r.first_seen_at,
-        lastSeenAt: r.last_seen_at,
-        resolved: r.resolved,
-      })),
-    };
+  return c.json({
+    ...meta(range, filters),
+    filtersIgnored: hasAnyFilter(filters),
+    ...data,
   });
-
-  return c.json({ ...meta(range, filters), ...data });
 });
 
 analytics.post('/:projectId/errors/:fingerprint/resolve', requireProject('member'), async (c) => {
@@ -295,6 +267,7 @@ analytics.post('/:projectId/errors/:fingerprint/resolve', requireProject('member
     UPDATE error_groups SET resolved = ${resolved}
     WHERE project_id = ${project.id} AND fingerprint = ${c.req.param('fingerprint')}
   `);
+  await invalidateProject(project.id);
   return c.json({ ok: true, resolved });
 });
 
@@ -327,7 +300,9 @@ analytics.get('/:projectId/heatmap', async (c) => {
     SELECT (payload->>'dx')::float AS dx,
            (payload->>'dy')::float AS dy,
            (payload->>'vw')::float AS vw,
-           (payload->>'vh')::float AS vh
+           (payload->>'vh')::float AS vh,
+           (payload->>'dh')::float AS dh,
+           (payload->>'dw')::float AS dw
     FROM events
     WHERE project_id = ${project.id}
       AND type = 'click'
@@ -341,13 +316,11 @@ analytics.get('/:projectId/heatmap', async (c) => {
     .map((r) => {
       const dx = Number(r.dx ?? 0);
       const dy = Number(r.dy ?? 0);
-      const vw = Math.max(Number(r.vw ?? 0), 1);
-      const vh = Math.max(Number(r.vh ?? 0), 1);
-      // Normalise to 0–1 against the viewport at capture time. If we don't have
-      // a viewport, fall back to document space (clamped to 4096 px).
+      const width = Math.max(Number(r.dw ?? 0), Number(r.vw ?? 0), 1);
+      const height = Math.max(Number(r.dh ?? 0), Number(r.vh ?? 0), 1);
       return {
-        x: Math.max(0, Math.min(1, dx / vw)),
-        y: Math.max(0, Math.min(1, dy / vh)),
+        x: Math.max(0, Math.min(1, dx / width)),
+        y: Math.max(0, Math.min(1, dy / height)),
       };
     })
     .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));

@@ -136,18 +136,25 @@ describe('resolveRange hardening', () => {
 describe('comparison periods', () => {
   const IST = 'Asia/Kolkata';
 
-  it('produces an immediately preceding window of equal length', () => {
+  it('compares complete days only when the current range includes today', () => {
     const r = resolveRange({ preset: 'last_7d', compare: 'previous' }, IST, NOW);
     expect(r.compare).not.toBeNull();
-    expect(r.compare!.fromDate).toBe('2024-03-03');
+    // last_7d is 10–16 Mar, but the 16th is still open, so compare 10–15 vs 4–9.
+    expect(r.compare!.fromDate).toBe('2024-03-04');
     expect(r.compare!.toDate).toBe('2024-03-09');
-    expect(daysBetween(r.compare!.fromDate, r.compare!.toDate)).toBe(r.days);
+    expect(daysBetween(r.compare!.fromDate, r.compare!.toDate)).toBe(6);
   });
 
-  it('supports year over year', () => {
+  it('keeps a closed range comparison equal in length', () => {
+    const r = resolveRange({ from: '2024-03-01', to: '2024-03-07', compare: 'previous' }, IST, NOW);
+    expect(r.compare!.fromDate).toBe('2024-02-23');
+    expect(r.compare!.toDate).toBe('2024-02-29');
+  });
+
+  it('supports year over year on complete days', () => {
     const r = resolveRange({ preset: 'last_7d', compare: 'year_over_year' }, IST, NOW);
     expect(r.compare!.fromDate).toBe('2023-03-10');
-    expect(r.compare!.toDate).toBe('2023-03-16');
+    expect(r.compare!.toDate).toBe('2023-03-15');
   });
 
   it('omits the comparison when not requested', () => {
@@ -195,6 +202,26 @@ describe('granularity and dense series', () => {
     expect(bucketKeyOf(new Date('2024-03-01T00:00:00Z'), 'day')).toBe('2024-03-01');
     expect(bucketKeyOf('2024-03-01', 'day')).toBe('2024-03-01');
     expect(bucketKeyOf('2024-03-01T13:00:00.000Z', 'hour')).toBe('2024-03-01T13:00:00');
+    expect(bucketKeyOf('2024-03-16', 'day')).toBe('2024-03-16');
+  });
+
+  it('places Asia/Kolkata daily buckets on the local date, not the UTC slice', () => {
+    const r = resolveRange({ from: '2024-03-10', to: '2024-03-16' }, 'Asia/Kolkata', NOW);
+    const rows = [
+      { bucket: '2024-03-10', pageviews: 3, visitors: 2 },
+      { bucket: '2024-03-16', pageviews: 5, visitors: 4 },
+    ];
+    const filled = densify(rows, r, 'day', 'Asia/Kolkata', { pageviews: 0, visitors: 0 });
+    expect(filled[0]).toMatchObject({ bucket: '2024-03-10', pageviews: 3 });
+    expect(filled[6]).toMatchObject({ bucket: '2024-03-16', pageviews: 5 });
+  });
+
+  it('keeps weekly buckets keyed by their Monday date', () => {
+    const r = resolveRange({ from: '2024-03-01', to: '2024-03-31', granularity: 'week' }, 'Asia/Kolkata', NOW);
+    const keys = bucketKeys(r, 'week', 'Asia/Kolkata');
+    expect(keys[0]).toBe('2024-02-26');
+    const filled = densify([{ bucket: '2024-03-11', pageviews: 9, visitors: 4 }], r, 'week', 'Asia/Kolkata', { pageviews: 0, visitors: 0 });
+    expect(filled.find((p) => p.bucket === '2024-03-11')?.pageviews).toBe(9);
   });
 });
 

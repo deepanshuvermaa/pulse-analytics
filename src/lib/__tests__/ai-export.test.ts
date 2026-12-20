@@ -48,6 +48,18 @@ describe('exportToMarkdown', () => {
   it('lists sections that failed instead of hiding them', () => {
     expect(exportToMarkdown({ ...base, errors: { retention: 'boom' } })).toContain('- retention: boom');
   });
+
+  it('reads vitals from performance.vitals and renders form abandonment', () => {
+    const md = exportToMarkdown({
+      ...base,
+      performance: { vitals: { lcp: { p50: 1000, p75: 1800, p90: 2200, samples: 12 } }, slowestPages: [] },
+      formAbandonment: { starts: 10, submits: 4, completionRate: 40, byField: [{ form: 'signup', lastField: 'email', abandons: 3 }] },
+      retention: { reliable: false, reason: 'Retention is not measurable.', cohorts: [] },
+    });
+    expect(md).toContain('| lcp |');
+    expect(md).toContain('completion 40.0%');
+    expect(md).toContain('not measurable');
+  });
 });
 
 describe('MCP tools', () => {

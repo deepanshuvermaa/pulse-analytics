@@ -11,11 +11,36 @@
 import { createHash } from 'node:crypto';
 import { redis } from './redis.js';
 import { env } from '../config.js';
+import { db } from '../db/index.js';
+import { sql } from 'drizzle-orm';
 
 export function cacheKey(projectId: string, report: string, parts: Record<string, unknown>): string {
   const stable = JSON.stringify(parts, Object.keys(parts).sort());
   const hash = createHash('sha1').update(stable).digest('hex').slice(0, 20);
   return `q:${projectId}:${report}:${hash}`;
+}
+
+/**
+ * A closed range is only safe to cache for an hour once every day in it is sealed.
+ * At 00:01 yesterday looks closed, but its final rollup may still be minutes away.
+ */
+export async function rangeCacheOpen(
+  projectId: string,
+  range: { isOpen: boolean; fromDate: string; toDate: string },
+): Promise<boolean> {
+  if (range.isOpen) return true;
+  try {
+    const rows = (await db.execute(sql`
+      SELECT 1
+      FROM generate_series(${range.fromDate}::date, ${range.toDate}::date, interval '1 day') AS d
+      LEFT JOIN rollup_state rs ON rs.project_id = ${projectId} AND rs.day = d::date
+      WHERE rs.sealed IS DISTINCT FROM TRUE
+      LIMIT 1
+    `)) as unknown as unknown[];
+    return rows.length > 0;
+  } catch {
+    return true;
+  }
 }
 
 export async function cached<T>(key: string, isOpenPeriod: boolean, produce: () => Promise<T>): Promise<T> {

@@ -15,6 +15,7 @@ import type { Filters } from './filters.js';
 import type { Project } from './types.js';
 import { summaryWithComparison, timeseries, pages, breakdown, customEvents, performance } from './reports.js';
 import { exitPages, frustrationByPage, formAbandonment, retention } from './insights.js';
+import { errorsInRange } from './errors-report.js';
 import { buildDigest } from './digest.js';
 import { computeFunnel } from './funnel-engine.js';
 
@@ -43,15 +44,20 @@ async function section<T>(errors: Record<string, string>, name: string, run: () 
 
 export async function revenueReport(project: Project, range: ResolvedRange) {
   const [totals] = (await db.execute(sql`
-    SELECT COALESCE(SUM(conversion_value), 0)::double precision AS revenue,
-           COALESCE(SUM(conversions), 0)::bigint AS conversions
-    FROM daily_stats
-    WHERE project_id = ${project.id} AND day >= ${range.fromDate}::date AND day <= ${range.toDate}::date
+    SELECT COALESCE(SUM((payload->>'amount')::double precision), 0) AS revenue,
+           COUNT(*)::bigint AS conversions
+    FROM events
+    WHERE project_id = ${project.id} AND type = 'custom' AND payload ? 'amount'
+      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
   `)) as unknown as Array<{ revenue: number; conversions: string }>;
   const channels = (await db.execute(sql`
-    SELECT COALESCE(channel, 'Unknown') AS channel, SUM(conversion_value)::double precision AS revenue, COUNT(*)::int AS sessions
-    FROM sessions
-    WHERE project_id = ${project.id} AND started_at >= ${range.fromIso}::timestamptz AND started_at < ${range.toIso}::timestamptz
+    SELECT COALESCE(s.channel, 'Unknown') AS channel,
+           COALESCE(SUM((e.payload->>'amount')::double precision), 0) AS revenue,
+           COUNT(*)::int AS sessions
+    FROM events e
+    LEFT JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id
+    WHERE e.project_id = ${project.id} AND e.type = 'custom' AND e.payload ? 'amount'
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
     GROUP BY 1 ORDER BY revenue DESC NULLS LAST LIMIT 50
   `)) as unknown as Array<{ channel: string; revenue: number; sessions: number }>;
   return { revenue: Number(totals?.revenue ?? 0), conversions: Number(totals?.conversions ?? 0), channels };
@@ -113,7 +119,7 @@ export async function buildExport(project: Project, range: ResolvedRange, opts: 
     s('customEvents', () => customEvents(pid, range, f, 100)),
     s('performance', () => performance(pid, range, f)),
     s('frustration', () => frustrationByPage(pid, range, f, 20)),
-    s('formAbandonment', () => formAbandonment(pid, range, 20)),
+    s('formAbandonment', () => formAbandonment(pid, range, 20, f)),
     s('retention', () => retention(pid, range, project.identityMode, 'week')),
     s('goals', () => db.query.goals.findMany({ where: eq(goalsTable.projectId, pid) })),
     s('funnels', async () => {
@@ -127,13 +133,7 @@ export async function buildExport(project: Project, range: ResolvedRange, opts: 
     s('leads', () => leadsReport(project, range, opts)),
   ]);
 
-  const errorGroups = await s('errors', async () => (await db.execute(sql`
-    SELECT message, source, line, sample_path, count, affected_sessions, last_seen_at
-    FROM error_groups
-    WHERE project_id = ${pid} AND resolved = FALSE
-      AND last_seen_at >= ${range.fromIso}::timestamptz AND last_seen_at < ${range.toIso}::timestamptz
-    ORDER BY affected_sessions DESC, count DESC LIMIT 30
-  `)) as unknown as Array<Record<string, unknown>>);
+  const errorGroups = await s('errors', async () => (await errorsInRange(pid, range, { includeResolved: false, limit: 30 })).errors);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -145,7 +145,13 @@ export async function buildExport(project: Project, range: ResolvedRange, opts: 
     summary, insights, timeseries: series, pages: topPages, exits,
     audience: { channels, sources, referrers, campaigns, utmSources, utmMediums, entryPages, countries, devices, browsers, operatingSystems: oses },
     customEvents: events, performance: vitals, frustration, formAbandonment: forms, retention: cohorts,
-    javascriptErrors: errorGroups,
+    javascriptErrors: errorGroups?.map((e) => ({
+      message: e.message,
+      sample_path: e.samplePath,
+      count: e.count,
+      affected_sessions: e.affectedSessions,
+      last_seen_at: e.lastSeenAt,
+    })) ?? null,
     goals: goals?.map((g) => ({ name: g.name, kind: g.kind, matchType: g.matchType, matchValue: g.matchValue, value: g.value })) ?? null,
     funnels, revenue, leads,
     errors,
@@ -238,7 +244,8 @@ export function exportToMarkdown(b: ExportBundle): string {
 
   const perf = get<Row & { slowestPages?: Row[] }>('performance');
   if (perf) {
-    const vitals = Object.entries(perf).filter(([k, v]) => k !== 'slowestPages' && v && typeof v === 'object' && 'p75' in (v as Row))
+    const vitalSource = (perf.vitals && typeof perf.vitals === 'object' ? perf.vitals : perf) as Record<string, Row>;
+    const vitals = Object.entries(vitalSource).filter(([k, v]) => k !== 'slowestPages' && v && typeof v === 'object' && 'p75' in (v as Row))
       .map(([k, v]) => ({ vital: k, ...(v as Row) }));
     push('## Performance (Core Web Vitals)', '', table(vitals, [['vital', 'Metric'], ['p50', 'p50'], ['p75', 'p75'], ['p90', 'p90'], ['samples', 'Samples']]));
     if (perf.slowestPages?.length) push('### Slowest pages', '', table(perf.slowestPages, Object.keys(perf.slowestPages[0]).map((k) => [k, k] as [string, string])));
@@ -246,14 +253,17 @@ export function exportToMarkdown(b: ExportBundle): string {
 
   const frus = get<Row[]>('frustration');
   if (frus?.length) push('## Frustration by page', '', table(frus, Object.keys(frus[0]).map((k) => [k, k] as [string, string])));
-  const forms = get<Row[]>('formAbandonment');
-  if (forms?.length) push('## Form abandonment', '', table(forms, Object.keys(forms[0]).map((k) => [k, k] as [string, string])));
+  const forms = get<{ starts: number; submits: number; completionRate: number; byField: Row[] }>('formAbandonment');
+  if (forms) {
+    push('## Form abandonment', '', `- Starts ${cell(forms.starts)}, submits ${cell(forms.submits)}, completion ${pct(forms.completionRate)}`, '');
+    if (forms.byField?.length) push(table(forms.byField, Object.keys(forms.byField[0]).map((k) => [k, k] as [string, string])));
+  }
 
-  const ret = get<{ reliable: boolean; cohorts: Array<Row & { rates: number[] }> }>('retention');
+  const ret = get<{ reliable: boolean; measurable?: boolean; reason?: string; cohorts: Array<Row & { rates: Array<number | null> }> }>('retention');
   if (ret) {
     push('## Retention (weekly cohorts)', '');
-    if (!ret.reliable) push('_Cookieless identity cannot follow visitors across days, so retention is understated._', '');
-    push(table(ret.cohorts.map((c) => ({ ...c, rates: c.rates.map((r) => `${r.toFixed(0)}%`) })), [['cohort', 'Cohort'], ['size', 'Visitors'], ['rates', 'Retained by week']]));
+    if (!ret.reliable) push(`_${ret.reason || 'Retention is not measurable in cookieless mode.'}_`, '');
+    else push(table(ret.cohorts.map((c) => ({ ...c, rates: c.rates.map((r) => (r == null ? '—' : `${r.toFixed(0)}%`)) })), [['cohort', 'Cohort'], ['size', 'Visitors'], ['rates', 'Retained by week']]));
   }
 
   const errs = get<Row[]>('javascriptErrors');

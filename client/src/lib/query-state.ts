@@ -48,7 +48,7 @@ export const FILTER_KEYS = [
 export type FilterKey = (typeof FILTER_KEYS)[number];
 
 export const FILTER_LABELS: Record<FilterKey, string> = {
-  path: 'Page',
+  path: 'Sessions that viewed',
   entryPath: 'Entry page',
   exitPath: 'Exit page',
   source: 'Source',

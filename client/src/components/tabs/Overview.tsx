@@ -10,7 +10,7 @@ const CHART_METRICS = [
   { key: 'sessions', label: 'Sessions', color: '#2d6e32' },
 ];
 
-export default function Overview({ projectId, state }: { projectId: string; state: QueryState }) {
+export default function Overview({ projectId, state, identityMode }: { projectId: string; state: QueryState; identityMode?: string }) {
   const overview = useReport(projectId, 'overview', state.query, { refreshMs: 60_000 });
   const audience = useReport(projectId, 'audience', state.query);
   const pages = useReport(projectId, 'pages', { ...state.query, limit: '8' });
@@ -30,7 +30,13 @@ export default function Overview({ projectId, state }: { projectId: string; stat
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Live now" value={overview.data?.liveVisitors ?? 0} accent hint="Active in the last 5 minutes" />
-        <StatCard label="Visitors" value={stats?.visitors ?? 0} change={comparing ? change.visitors : undefined} loading={overview.loading && !stats} />
+        <StatCard
+          label={identityMode !== 'persistent' && (overview.data?.range?.days ?? 1) > 1 ? 'Visitors (daily unique, summed)' : 'Visitors'}
+          value={stats?.visitors ?? 0}
+          change={comparing ? change.visitors : undefined}
+          loading={overview.loading && !stats}
+          hint={identityMode !== 'persistent' ? 'Cookieless ids rotate each local day' : undefined}
+        />
         <StatCard label="Pageviews" value={stats?.pageviews ?? 0} change={comparing ? change.pageviews : undefined} loading={overview.loading && !stats} />
         <StatCard label="Sessions" value={stats?.sessions ?? 0} change={comparing ? change.sessions : undefined} loading={overview.loading && !stats} />
       </div>
@@ -61,7 +67,7 @@ export default function Overview({ projectId, state }: { projectId: string; stat
           label="New visitors"
           value={stats?.newVisitors ?? 0}
           change={comparing ? change.newVisitors : undefined}
-          hint={stats ? `${formatNumber(stats.returningVisitors)} returning` : undefined}
+          hint={identityMode === 'persistent' && stats ? `${formatNumber(stats.returningVisitors)} returning` : undefined}
           loading={overview.loading && !stats}
         />
       </div>

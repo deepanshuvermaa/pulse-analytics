@@ -375,10 +375,9 @@ export function Retention({ projectId, state }: { projectId: string; state: Quer
       {retention.data && !retention.data.reliable && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl px-5 py-4">
           <p className="text-sm text-amber-800">
-            <strong>This project uses cookieless identity.</strong> Visitor ids are re-salted every 24 hours,
-            so returning visitors cannot be recognised across days and retention will read close to zero.
-            Switch the project to <em>persistent</em> identity in Settings (requires consent in the EU),
-            or call <code className="bg-amber-100 px-1 rounded">pulse('identify', userId)</code> for signed-in users.
+            <strong>Retention is not measurable in cookieless mode.</strong> Visitor ids rotate every day,
+            so returning visitors cannot be recognised across days. Switch the project to <em>persistent</em> identity
+            in Settings (requires consent in the EU), or call <code className="bg-amber-100 px-1 rounded">pulse('identify', userId)</code> for signed-in users.
           </p>
         </div>
       )}

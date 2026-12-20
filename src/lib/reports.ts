@@ -14,7 +14,7 @@
 import { db } from '../db/index.js';
 import { sql, type SQL } from 'drizzle-orm';
 import { canUseRollups, sessionConditions, eventConditions, type Filters } from './filters.js';
-import { densify, pctChange, type DayRange, type Granularity, type ResolvedRange } from './time.js';
+import { addDays, densify, pctChange, toDayRange, type DayRange, type Granularity, type ResolvedRange } from './time.js';
 
 type Row = Record<string, unknown>;
 
@@ -142,8 +142,22 @@ export async function summary(projectId: string, range: DayRange, filters: Filte
 
   if (!row) return EMPTY_SUMMARY;
 
+  // A path filter means "sessions that viewed this page". Pageviews then count
+  // views of that page, not every pageview in those sessions.
+  let pageviews = num(row.pageviews);
+  if (filters.path) {
+    const [pv] = await query(sql`
+      SELECT COUNT(*) AS pageviews
+      FROM events e
+      WHERE e.project_id = ${projectId} AND e.type = 'pageview'
+        AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+        AND ${eventConditions(filters, projectId)}
+    `);
+    pageviews = num(pv?.pageviews);
+  }
+
   return derive({
-    pageviews: num(row.pageviews),
+    pageviews,
     visitors: num(row.visitors),
     newVisitors: num(row.new_visitors),
     sessions: num(row.sessions),
@@ -162,12 +176,17 @@ export async function summaryWithComparison(projectId: string, range: ResolvedRa
   const current = await summary(projectId, range, filters);
   if (!range.compare) return { current, previous: null, change: null };
 
+  // Period deltas use complete days when the selected range still includes today.
+  const compareCurrent = range.compare.completeDays && range.isOpen && range.fromDate < range.toDate
+    ? toDayRange(range.fromDate, addDays(range.toDate, -1), range.tz)
+    : range;
+  const currentForDelta = compareCurrent === range ? current : await summary(projectId, compareCurrent, filters);
   const previous = await summary(projectId, range.compare, filters);
   const change: Record<string, number | null> = {};
-  for (const key of Object.keys(current) as Array<keyof Summary>) {
-    change[key] = pctChange(current[key], previous[key]);
+  for (const key of Object.keys(currentForDelta) as Array<keyof Summary>) {
+    change[key] = pctChange(currentForDelta[key], previous[key]);
   }
-  return { current, previous, change };
+  return { current, previous, change, compared: compareCurrent === range ? null : { from: compareCurrent.fromDate, to: compareCurrent.toDate } };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -197,13 +216,24 @@ export async function timeseries(
   const unit = sql.raw(`'${TRUNC[range.granularity]}'`);
   const tz = range.tz;
 
-  // Bucket in the project's zone, then hand back a UTC instant so the dense
-  // series and the aggregate agree on keys.
-  const bucketExpr = sql`(date_trunc(${unit}, s.started_at AT TIME ZONE ${tz}) AT TIME ZONE ${tz})`;
+  // Return the bucket as a local calendar key. postgres-js hands timestamptz
+  // back as text, and slicing `2026-12-18 18:30:00+00` as a date shifted every
+  // Asia/Kolkata day back by one.
+  const bucketExpr = range.granularity === 'hour'
+    ? sql`to_char(date_trunc(${unit}, s.started_at AT TIME ZONE ${tz}), 'YYYY-MM-DD"T"HH24:00:00')`
+    : sql`to_char(date_trunc(${unit}, s.started_at AT TIME ZONE ${tz}), 'YYYY-MM-DD')`;
+
+  const pageviewExpr = filters.path
+    ? sql`(
+        SELECT COUNT(*) FROM events e
+        WHERE e.project_id = s.project_id AND e.session_id = s.session_id
+          AND e.type = 'pageview' AND e.path = ${filters.path}
+      )`
+    : sql`s.pageview_count`;
 
   const rows = await query(sql`
     SELECT ${bucketExpr} AS bucket,
-           COALESCE(SUM(s.pageview_count), 0)  AS pageviews,
+           COALESCE(SUM(${pageviewExpr}), 0)   AS pageviews,
            COUNT(DISTINCT s.visitor_id)        AS visitors,
            COUNT(*)                            AS sessions,
            COUNT(*) FILTER (WHERE s.is_bounce) AS bounces,
@@ -259,28 +289,41 @@ export async function pages(
       LIMIT ${limit}
     `);
 
-    // Distinct visitors per page cannot be summed across days — one extra pass.
+    // Distinct visitors and views come from the same event scan so a lagging
+    // rollup cannot make visitors exceed views on the open day.
     const visitorRows = await query(sql`
-      SELECT e.path, COUNT(DISTINCT e.visitor_id) AS visitors
+      SELECT e.path, COUNT(*) AS views, COUNT(DISTINCT e.visitor_id) AS visitors
       FROM events e
       WHERE e.project_id = ${projectId} AND e.type = 'pageview'
         AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
         AND e.path IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM sessions bs
+          WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
+            AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
+        )
       GROUP BY e.path
     `);
-    const visitorsByPath = new Map(visitorRows.map((r) => [String(r.path), num(r.visitors)]));
+    const byPath = new Map(visitorRows.map((r) => [String(r.path), r]));
 
-    return rows.map((r) => shapePage(r, visitorsByPath.get(String(r.path)) ?? 0));
+    return rows.map((r) => {
+      const live = byPath.get(String(r.path));
+      return shapePage(live ? { ...r, views: live.views } : r, num(live?.visitors));
+    });
   }
 
   const rows = await query(sql`
-    WITH pv AS (
-      SELECT e.path, e.visitor_id, e.session_id,
+    WITH sequenced AS (
+      SELECT e.path, e.visitor_id, e.session_id, e.timestamp, e.id,
              LEAD(e.timestamp) OVER (PARTITION BY e.session_id ORDER BY e.timestamp, e.id) - e.timestamp AS gap
       FROM events e
       WHERE e.project_id = ${projectId} AND e.type = 'pageview' AND e.path IS NOT NULL
         AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
-        AND ${eventConditions(filters, projectId)}
+        AND ${eventConditions({ ...filters, path: undefined }, projectId)}
+    ),
+    pv AS (
+      SELECT * FROM sequenced
+      WHERE ${filters.path ? sql`path = ${filters.path}` : sql`TRUE`}
     ),
     page_agg AS (
       SELECT path,

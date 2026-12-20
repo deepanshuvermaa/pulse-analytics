@@ -11,8 +11,10 @@
 
 import { db } from '../db/index.js';
 import { sql, type SQL } from 'drizzle-orm';
-import { sessionConditions, type Filters } from './filters.js';
+import { sessionConditions, eventConditions, type Filters } from './filters.js';
 import type { DayRange, ResolvedRange } from './time.js';
+import { twoProportionP, isSignificant } from './stats.js';
+import { todayIn, addDays } from './time.js';
 
 type Row = Record<string, unknown>;
 
@@ -70,8 +72,10 @@ export async function exitPages(
     views AS (
       SELECT e.path, COUNT(*) AS views
       FROM events e
+      JOIN sessions s ON s.project_id = ${projectId} AND s.session_id = e.session_id
       WHERE e.project_id = ${projectId} AND e.type = 'pageview' AND e.path IS NOT NULL
         AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+        AND ${sessionConditions(filters)}
       GROUP BY e.path
     )
     SELECT x.path, x.exits, x.bounces, x.avg_scroll, x.frustrated,
@@ -84,7 +88,7 @@ export async function exitPages(
 
   return rows.map((r) => {
     const exits = num(r.exits);
-    const views = Math.max(num(r.views), exits);
+    const views = num(r.views);
     return {
       path: String(r.path),
       exits,
@@ -138,25 +142,31 @@ export async function flow(
   `);
 
   // Anchor each sequence so step 0 is the page under study.
+  // Truncated paths end in `(continues)` so a session that kept going is not
+  // drawn as an exit.
   const sequences: string[][] = [];
   for (const row of seqRows) {
     const raw = (row.paths as string[]) ?? [];
     if (!raw.length) continue;
 
     if (!opts.startPath) {
-      sequences.push([...raw.slice(0, depth), '(exit)'].slice(0, depth + 1));
+      const clipped = raw.slice(0, depth);
+      sequences.push(raw.length > depth ? [...clipped, '(continues)'] : [...clipped, '(exit)']);
       continue;
     }
 
-    const idx = raw.indexOf(opts.startPath);
+    const idx = direction === 'reverse' ? raw.lastIndexOf(opts.startPath) : raw.indexOf(opts.startPath);
     if (idx < 0) continue;
 
     if (direction === 'forward') {
-      const tail = raw.slice(idx, idx + depth);
-      sequences.push(tail.length < depth ? [...tail, '(exit)'] : tail);
+      const tail = raw.slice(idx);
+      const clipped = tail.slice(0, depth);
+      sequences.push(tail.length > depth ? [...clipped, '(continues)'] : tail.length < depth ? [...clipped, '(exit)'] : clipped);
     } else {
-      const head = raw.slice(Math.max(0, idx - depth + 1), idx + 1);
-      sequences.push(['(entry)', ...head].slice(-depth));
+      const head = raw.slice(0, idx + 1);
+      const clipped = head.slice(-depth);
+      const padded = clipped.length < depth ? ['(entry)', ...clipped] : clipped;
+      sequences.push(padded.slice(-depth));
     }
   }
 
@@ -186,7 +196,7 @@ export async function flow(
         linkCounts.set(key, (linkCounts.get(key) ?? 0) + 1);
       }
       // Nothing follows a terminal node.
-      if (seq[i] === '(exit)') break;
+      if (seq[i] === '(exit)' || seq[i] === '(continues)') break;
     }
   }
 
@@ -409,14 +419,15 @@ export async function segmentLift(
 
       const targetShare = num(r.target_count) / targetTotal;
       const baselineShare = num(r.baseline_count) / baselineTotal;
-      if (baselineShare <= 0) continue;
+      const p = twoProportionP(num(r.target_count), targetTotal, num(r.baseline_count), baselineTotal);
+      if (!isSignificant(p)) continue;
 
       out.push({
         dimension: name,
         value: String(r.value),
         targetShare: round(targetShare * 100),
         baselineShare: round(baselineShare * 100),
-        lift: round(targetShare / baselineShare, 2),
+        lift: baselineShare > 0 ? round(targetShare / baselineShare, 2) : round(targetShare * 100, 2),
         targetSessions: num(r.target_count),
       });
     }
@@ -424,7 +435,7 @@ export async function segmentLift(
 
   return out
     .filter((r) => r.lift >= 1.3 || r.lift <= 0.7)
-    .sort((a, b) => Math.abs(Math.log(b.lift)) - Math.abs(Math.log(a.lift)))
+    .sort((a, b) => Math.abs(Math.log(Math.max(b.lift, 0.01))) - Math.abs(Math.log(Math.max(a.lift, 0.01))))
     .slice(0, 12);
 }
 
@@ -435,13 +446,15 @@ export async function segmentLift(
 export interface RetentionReport {
   /** Warns the caller that cookieless identity cannot see across days. */
   reliable: boolean;
+  measurable: boolean;
+  reason?: string;
   period: 'week' | 'day';
   cohorts: Array<{
     cohort: string;
     size: number;
     /** retained[n] = visitors active n periods after their first visit. */
-    retained: number[];
-    rates: number[];
+    retained: Array<number | null>;
+    rates: Array<number | null>;
   }>;
 }
 
@@ -494,19 +507,32 @@ export async function retention(
     byCohort.get(cohort)![idx] = num(r.visitors);
   }
 
+  const today = todayIn(tz);
   const cohorts = [...byCohort.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([cohort, retained]) => {
       const size = retained[0] || 0;
+      const rates = retained.map((v, idx) => {
+        const periodStart = period === 'week' ? addDays(cohort, idx * 7) : addDays(cohort, idx);
+        if (periodStart > today) return null;
+        return size ? round((v / size) * 100) : 0;
+      });
       return {
         cohort,
         size,
-        retained,
-        rates: retained.map((v) => (size ? round((v / size) * 100) : 0)),
+        retained: retained.map((v, idx) => (rates[idx] === null ? null : v)),
+        rates,
       };
     });
 
-  return { reliable: identityMode === 'persistent', period, cohorts };
+  const measurable = identityMode === 'persistent';
+  return {
+    reliable: measurable,
+    measurable,
+    reason: measurable ? undefined : 'Cookieless visitor ids rotate every day, so retention is not measurable. Switch the project to persistent identity to measure returning visitors.',
+    period,
+    cohorts: measurable ? cohorts : [],
+  };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -527,14 +553,13 @@ export async function frustrationByPage(projectId: string, range: DayRange, filt
       AND e.type IN ('rage_click','dead_click','js_error','quick_back','form_abandon')
       AND e.path IS NOT NULL
       AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND ${eventConditions(filters, projectId)}
     GROUP BY e.path
     ORDER BY (COUNT(*) FILTER (WHERE e.type = 'rage_click')
             + COUNT(*) FILTER (WHERE e.type = 'js_error')
             + COUNT(*) FILTER (WHERE e.type = 'dead_click')) DESC
     LIMIT ${limit}
   `);
-
-  void filters; // frustration is intentionally page-scoped, not segment-scoped
 
   return rows.map((r) => ({
     path: String(r.path),
@@ -548,7 +573,7 @@ export async function frustrationByPage(projectId: string, range: DayRange, filt
 }
 
 /** Which form field people abandon on — the field that is killing signups. */
-export async function formAbandonment(projectId: string, range: DayRange, limit = 20) {
+export async function formAbandonment(projectId: string, range: DayRange, limit = 20, filters: Filters = {}) {
   const rows = await query(sql`
     SELECT e.path,
            COALESCE(e.payload->>'form', '(unnamed form)') AS form,
@@ -558,18 +583,20 @@ export async function formAbandonment(projectId: string, range: DayRange, limit 
     FROM events e
     WHERE e.project_id = ${projectId} AND e.type = 'form_abandon'
       AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND ${eventConditions(filters, projectId)}
     GROUP BY 1, 2, 3
     ORDER BY abandons DESC
     LIMIT ${limit}
   `);
 
   const [rates] = await query(sql`
-    SELECT COUNT(*) FILTER (WHERE type = 'form_start')  AS starts,
-           COUNT(*) FILTER (WHERE type = 'form_submit') AS submits
-    FROM events
-    WHERE project_id = ${projectId}
-      AND type IN ('form_start', 'form_submit')
-      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+    SELECT COUNT(DISTINCT e.session_id) FILTER (WHERE e.type = 'form_start')  AS starts,
+           COUNT(DISTINCT e.session_id) FILTER (WHERE e.type = 'form_submit') AS submits
+    FROM events e
+    WHERE e.project_id = ${projectId}
+      AND e.type IN ('form_start', 'form_submit')
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+      AND ${eventConditions(filters, projectId)}
   `);
 
   const starts = num(rates?.starts);

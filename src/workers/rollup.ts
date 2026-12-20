@@ -14,6 +14,7 @@ import { db } from '../db/index.js';
 import { sql } from 'drizzle-orm';
 import { acquireLock, releaseLock } from '../lib/redis.js';
 import { addDays, todayIn, normalizeTimezone } from '../lib/time.js';
+import { invalidateProject } from '../lib/cache.js';
 import { env } from '../config.js';
 
 /** A session is a bounce if it had one pageview, no interaction and < 10s. */
@@ -126,8 +127,24 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
           COUNT(*) FILTER (WHERE type = 'form_abandon') AS form_abandons,
           COUNT(*) FILTER (WHERE type IN ('click','rage_click','dead_click','form_start','form_submit','scroll','custom')) AS interactions,
           MAX((payload->>'lcp')::numeric) FILTER (WHERE type = 'performance') AS worst_lcp,
-          COALESCE(MAX((payload->>'duration')::numeric) FILTER (WHERE type = 'session_end'), 0) AS reported_duration
+          COALESCE(MAX((payload->>'duration')::numeric) FILTER (WHERE type = 'session_end'), 0) AS reported_duration,
+          BOOL_OR(COALESCE((payload->>'webdriver')::boolean, FALSE)) AS saw_webdriver,
+          BOOL_OR(LOWER(COALESCE(user_agent, '')) LIKE '%headless%') AS saw_headless
         FROM ev
+        GROUP BY session_id
+      ),
+      intervals AS (
+        SELECT session_id,
+               PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY gap_sec) AS median_gap,
+               STDDEV_POP(gap_sec) AS gap_sd,
+               AVG(gap_sec) AS gap_avg
+        FROM (
+          SELECT session_id,
+                 EXTRACT(EPOCH FROM (timestamp - LAG(timestamp) OVER (PARTITION BY session_id ORDER BY timestamp, id))) AS gap_sec
+          FROM ev
+          WHERE type = 'pageview'
+        ) gaps
+        WHERE gap_sec IS NOT NULL
         GROUP BY session_id
       )
       INSERT INTO sessions (
@@ -135,7 +152,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
         pageview_count, event_count, entry_path, exit_path, is_bounce, is_engaged, is_new_visitor,
         referrer_host, source, channel, utm_source, utm_medium, utm_campaign,
         country, device, browser, os, max_scroll_depth,
-        rage_clicks, dead_clicks, error_count, quick_backs, form_abandons, worst_lcp_ms, was_slow
+        rage_clicks, dead_clicks, error_count, quick_backs, form_abandons, worst_lcp_ms, was_slow, is_bot
       )
       SELECT
         ${pid}, a.session_id, a.visitor_id, a.user_id, a.started_at, a.ended_at,
@@ -154,10 +171,21 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
         LEAST(GREATEST(a.max_scroll, 0), 100)::int,
         a.rage_clicks, a.dead_clicks, a.error_count, a.quick_backs, a.form_abandons,
         a.worst_lcp::int,
-        (a.worst_lcp IS NOT NULL AND a.worst_lcp > ${SLOW_LCP_MS}) AS was_slow
+        (a.worst_lcp IS NOT NULL AND a.worst_lcp > ${SLOW_LCP_MS}) AS was_slow,
+        (
+          a.saw_webdriver OR a.saw_headless
+          OR (a.pageview_count >= 100 AND a.interactions = 0)
+          OR (
+            a.pageview_count >= 50 AND a.interactions = 0
+            AND i.median_gap BETWEEN 10 AND 180
+            AND COALESCE(i.gap_sd, 0) < GREATEST(i.gap_avg, 1) * 0.2
+          )
+        ) AS is_bot
       FROM agg a
       LEFT JOIN visitor_profiles vp
         ON vp.project_id = ${pid} AND vp.visitor_id = a.visitor_id
+      LEFT JOIN intervals i ON i.session_id = a.session_id
+      WHERE a.pageview_count > 0
       ON CONFLICT (project_id, session_id) DO NOTHING
     `);
 
@@ -196,6 +224,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
       SELECT ${pid}, ${day}::date, visitor_id, BOOL_OR(is_new_visitor)
       FROM sessions
       WHERE project_id = ${pid} AND started_at >= ${d0} AND started_at < ${d1}
+        AND pageview_count > 0 AND is_bot = FALSE
       GROUP BY visitor_id
       ON CONFLICT (project_id, day, visitor_id) DO UPDATE SET is_new = EXCLUDED.is_new
     `);
@@ -222,6 +251,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
         COALESCE(SUM(error_count), 0)
       FROM sessions
       WHERE project_id = ${pid} AND started_at >= ${d0} AND started_at < ${d1}
+        AND pageview_count > 0 AND is_bot = FALSE
       ON CONFLICT (project_id, day) DO UPDATE SET
         pageviews = EXCLUDED.pageviews, visitors = EXCLUDED.visitors,
         new_visitors = EXCLUDED.new_visitors, sessions = EXCLUDED.sessions,
@@ -243,6 +273,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
         WHERE e.project_id = ${pid}
           AND e.type = 'pageview' AND e.path IS NOT NULL
           AND s.started_at >= ${d0} AND s.started_at < ${d1}
+          AND s.pageview_count > 0 AND s.is_bot = FALSE
           AND e.timestamp >= ${d0} AND e.timestamp < ${tail}
       ),
       timed AS (
@@ -267,13 +298,15 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
                COALESCE(SUM(max_scroll_depth), 0) AS scroll_sum,
                COUNT(*) AS scroll_samples
         FROM sessions
-        WHERE project_id = ${pid} AND started_at >= ${d0} AND started_at < ${d1} AND entry_path IS NOT NULL
+        WHERE project_id = ${pid} AND started_at >= ${d0} AND started_at < ${d1}
+          AND entry_path IS NOT NULL AND pageview_count > 0 AND is_bot = FALSE
         GROUP BY entry_path
       ),
       exit_agg AS (
         SELECT exit_path AS path, COUNT(*) AS exits
         FROM sessions
-        WHERE project_id = ${pid} AND started_at >= ${d0} AND started_at < ${d1} AND exit_path IS NOT NULL
+        WHERE project_id = ${pid} AND started_at >= ${d0} AND started_at < ${d1}
+          AND exit_path IS NOT NULL AND pageview_count > 0 AND is_bot = FALSE
         GROUP BY exit_path
       )
       INSERT INTO daily_pages (
@@ -310,6 +343,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
         WHERE e.project_id = ${pid}
           AND e.type = 'pageview' AND e.path IS NOT NULL
           AND s.started_at >= ${d0} AND s.started_at < ${d1}
+          AND s.pageview_count > 0 AND s.is_bot = FALSE
           AND e.timestamp >= ${d0} AND e.timestamp < ${tail}
       )
       INSERT INTO page_transitions (project_id, day, step_index, from_path, to_path, count)
@@ -321,7 +355,23 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
         DO UPDATE SET count = EXCLUDED.count
     `);
 
-    // 8. Mark the day built. Only past days seal.
+    // 8. Lifetime profile counts, recomputed from sessions so a rebuild cannot freeze them.
+    await tx.execute(sql`
+      UPDATE visitor_profiles vp SET
+        session_count = COALESCE((
+          SELECT COUNT(*) FROM sessions s
+          WHERE s.project_id = vp.project_id AND s.visitor_id = vp.visitor_id
+            AND s.pageview_count > 0 AND s.is_bot = FALSE
+        ), 0),
+        pageview_count = COALESCE((
+          SELECT SUM(s.pageview_count) FROM sessions s
+          WHERE s.project_id = vp.project_id AND s.visitor_id = vp.visitor_id
+            AND s.pageview_count > 0 AND s.is_bot = FALSE
+        ), 0)
+      WHERE vp.project_id = ${pid}
+    `);
+
+    // 9. Mark the day built. Only past days seal.
     const today = todayIn(tz);
     await tx.execute(sql`
       INSERT INTO rollup_state (project_id, day, built_at, sealed)
@@ -370,6 +420,28 @@ export async function requestRebuild(projectId: string, sinceDay?: string): Prom
   }
 }
 
+/** Seal past days that produced no events, so they stop showing up as open. */
+async function sealEmptyDays(project: ProjectRow): Promise<void> {
+  const tz = normalizeTimezone(project.timezone);
+  const today = todayIn(tz);
+  await db.execute(sql`
+    INSERT INTO rollup_state (project_id, day, built_at, sealed)
+    SELECT ${project.id}, d::date, NOW(), TRUE
+    FROM generate_series(
+      COALESCE((SELECT MIN(timestamp) AT TIME ZONE ${tz} FROM events WHERE project_id = ${project.id}), NOW())::date,
+      (${today}::date - 1),
+      interval '1 day'
+    ) AS d
+    WHERE NOT EXISTS (
+      SELECT 1 FROM events e
+      WHERE e.project_id = ${project.id}
+        AND (e.timestamp AT TIME ZONE ${tz})::date = d::date
+    )
+    ON CONFLICT (project_id, day) DO UPDATE SET sealed = TRUE, built_at = NOW()
+    WHERE rollup_state.sealed = FALSE
+  `);
+}
+
 /** Days that have raw events but no sealed rollup, oldest first. */
 async function pendingDays(project: ProjectRow, limit: number): Promise<string[]> {
   const tz = normalizeTimezone(project.timezone);
@@ -411,7 +483,10 @@ export async function runRollupPass(maxDaysPerProject = 40): Promise<void> {
     try {
       const days = await pendingDays(project, maxDaysPerProject);
       for (const day of days) await rebuildDay(project, day);
+      await sealEmptyDays(project);
       await applyRetention(project);
+      // Drop caches filled while a just-closed or rebuilt day was still unsealed.
+      await invalidateProject(project.id);
     } catch (e) {
       console.error(`[rollup] project ${project.id} failed:`, e instanceof Error ? e.message : e);
     }

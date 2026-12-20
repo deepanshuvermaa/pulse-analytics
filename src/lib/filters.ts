@@ -82,7 +82,18 @@ export function hasAnyFilter(f: Filters): boolean {
 
 /** Session-scope filters cannot be answered from the events table alone. */
 function hasSessionScopedFilter(f: Filters): boolean {
-  return !!(f.entryPath || f.exitPath || f.visitorType || f.conversion || f.goalId);
+  return !!(
+    f.entryPath || f.exitPath || f.visitorType || f.conversion || f.goalId
+    || f.source || f.channel || f.referrerHost || f.country || f.device
+    || f.browser || f.os || f.utmSource || f.utmMedium || f.utmCampaign
+  );
+}
+
+/** Drop endpoint-owned query params so they are not also applied as segment filters. */
+export function omitFilters(f: Filters, keys: Array<keyof Filters>): Filters {
+  const next = { ...f };
+  for (const key of keys) delete next[key];
+  return next;
 }
 
 /**
@@ -135,6 +146,9 @@ export function sessionConditions(f: Filters): SQL {
     )`);
   }
 
+  parts.push(sql`s.pageview_count > 0`);
+  parts.push(sql`s.is_bot = FALSE`);
+
   return joinAnd(parts);
 }
 
@@ -145,22 +159,24 @@ export function sessionConditions(f: Filters): SQL {
 export function eventConditions(f: Filters, projectId: string): SQL {
   const parts: SQL[] = [];
 
+  // Path is intrinsic to the event. Acquisition and device filters belong to
+  // the session, otherwise `source=google` keeps only the landing pageview.
   if (f.path) parts.push(pathMatch(sql`e.path`, f.path));
-  if (f.source) parts.push(sql`e.source = ${f.source}`);
-  if (f.channel) parts.push(sql`e.channel = ${f.channel}`);
-  if (f.referrerHost) parts.push(sql`e.referrer_host = ${f.referrerHost}`);
-  if (f.country) parts.push(sql`e.country = ${f.country}`);
-  if (f.device) parts.push(sql`e.device = ${f.device}`);
-  if (f.browser) parts.push(sql`e.browser = ${f.browser}`);
-  if (f.os) parts.push(sql`e.os = ${f.os}`);
-  if (f.utmSource) parts.push(sql`e.utm_source = ${f.utmSource}`);
-  if (f.utmMedium) parts.push(sql`e.utm_medium = ${f.utmMedium}`);
-  if (f.utmCampaign) parts.push(sql`e.utm_campaign = ${f.utmCampaign}`);
 
   if (hasSessionScopedFilter(f)) {
     const sessionOnly: Filters = {
       entryPath: f.entryPath,
       exitPath: f.exitPath,
+      source: f.source,
+      channel: f.channel,
+      referrerHost: f.referrerHost,
+      country: f.country,
+      device: f.device,
+      browser: f.browser,
+      os: f.os,
+      utmSource: f.utmSource,
+      utmMedium: f.utmMedium,
+      utmCampaign: f.utmCampaign,
       visitorType: f.visitorType,
       conversion: f.conversion,
       goalId: f.goalId,
@@ -170,6 +186,12 @@ export function eventConditions(f: Filters, projectId: string): SQL {
       WHERE s.project_id = ${projectId} AND ${sessionConditions(sessionOnly)}
     )`);
   }
+
+  parts.push(sql`NOT EXISTS (
+    SELECT 1 FROM sessions bs
+    WHERE bs.project_id = e.project_id AND bs.session_id = e.session_id
+      AND (bs.is_bot = TRUE OR bs.pageview_count = 0)
+  )`);
 
   return joinAnd(parts);
 }
