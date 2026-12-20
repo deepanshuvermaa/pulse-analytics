@@ -34,6 +34,10 @@ router.post('/runner/claim', async (c) => {
     .safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: body.error.flatten() }, 400);
   // SKIP LOCKED: two runners never take the same job.
+  await pg`
+    UPDATE agency_jobs SET status = 'queued', runner = NULL, started_at = NULL
+    WHERE project_id = ${project.id} AND status = 'running'
+      AND started_at < NOW() - interval '30 minutes'`;
   const [job] = await pg`
     UPDATE agency_jobs SET status = 'running', runner = ${body.data.runner}, started_at = NOW()
     WHERE id = (

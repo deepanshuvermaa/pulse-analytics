@@ -96,7 +96,7 @@ export default function Alerts({ projectId, state: _state, canEdit }: { projectI
           <EmptyState
             icon={Bell}
             title="No alerts configured"
-            hint={canEdit ? 'Get notified on Slack, Discord or email when traffic drops, errors spike, or conversions fall off a cliff.' : 'Only project admins can create alerts.'}
+            hint={canEdit ? 'Get a Slack or Discord webhook when traffic drops, errors spike, or conversions fall. Email needs RESEND_API_KEY.' : 'Only project admins can create alerts.'}
           />
         ) : (
           <DataTable rows={alerts} keyOf={(r: any) => r.id} columns={baseColumns} empty={<EmptyState title="No data" />} />
@@ -123,7 +123,7 @@ export default function Alerts({ projectId, state: _state, canEdit }: { projectI
                 <input type="number" min="1" max="10000" value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} className="mt-1 w-full px-3 py-2 rounded-lg border border-meadow-200 bg-meadow-50 text-sm focus:outline-none focus:border-meadow-500" />
               </label>
               <label>
-                <span className="text-xs font-semibold text-forest-muted uppercase tracking-wide">Email (optional)</span>
+                <span className="text-xs font-semibold text-forest-muted uppercase tracking-wide">Email (optional, requires RESEND_API_KEY)</span>
                 <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg border border-meadow-200 bg-meadow-50 text-sm focus:outline-none focus:border-meadow-500" />
               </label>
               <label className="sm:col-span-2">

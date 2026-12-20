@@ -10,6 +10,10 @@ import { db } from '../db/index.js';
 import { sql } from 'drizzle-orm';
 import { acquireLock, releaseLock } from '../lib/redis.js';
 import { env } from '../config.js';
+import { assertPublicHttpUrl } from '../lib/ssrf.js';
+import { countChangeP, twoProportionP, isSignificant } from '../lib/stats.js';
+import { sendMail, mailConfigured } from '../lib/mail.js';
+import { runDataQualityCheck } from '../lib/data-quality.js';
 
 const REFIRE_COOLDOWN_HOURS = 6;
 
@@ -79,24 +83,27 @@ function evaluate(alert: AlertRow, current: Window, previous: Window, hoursSince
   switch (alert.kind) {
     case 'traffic_spike': {
       const change = pctChange(current.visitors, previous.visitors);
+      const p = countChangeP(current.visitors, previous.visitors);
       return {
-        fired: change >= t,
+        fired: change >= t && current.sessions >= 20 && isSignificant(p),
         message: `Visitors up ${change.toFixed(1)}% (${previous.visitors} → ${current.visitors}) in the last 24h`,
         current: current.visitors, previous: previous.visitors, changePct: change,
       };
     }
     case 'traffic_drop': {
       const change = pctChange(current.visitors, previous.visitors);
+      const p = countChangeP(current.visitors, previous.visitors);
       return {
-        fired: change <= -t,
+        fired: change <= -t && previous.sessions >= 20 && isSignificant(p),
         message: `Visitors down ${Math.abs(change).toFixed(1)}% (${previous.visitors} → ${current.visitors}) in the last 24h`,
         current: current.visitors, previous: previous.visitors, changePct: change,
       };
     }
     case 'error_spike': {
       const change = pctChange(current.errors, previous.errors);
+      const p = countChangeP(current.errors, previous.errors);
       return {
-        fired: current.errors > 0 && change >= t,
+        fired: current.errors > 0 && change >= t && isSignificant(p),
         message: `JS errors up ${change.toFixed(1)}% (${previous.errors} → ${current.errors}) in the last 24h`,
         current: current.errors, previous: previous.errors, changePct: change,
       };
@@ -105,8 +112,9 @@ function evaluate(alert: AlertRow, current: Window, previous: Window, hoursSince
       const currentRate = current.sessions ? (current.conversions / current.sessions) * 100 : 0;
       const previousRate = previous.sessions ? (previous.conversions / previous.sessions) * 100 : 0;
       const change = pctChange(currentRate, previousRate);
+      const p = twoProportionP(current.conversions, current.sessions, previous.conversions, previous.sessions);
       return {
-        fired: previousRate > 0 && change <= -t,
+        fired: previousRate > 0 && change <= -t && current.sessions >= 20 && previous.sessions >= 20 && isSignificant(p),
         message: `Conversion rate down ${Math.abs(change).toFixed(1)}% (${previousRate.toFixed(2)}% → ${currentRate.toFixed(2)}%)`,
         current: currentRate, previous: previousRate, changePct: change,
       };
@@ -124,9 +132,14 @@ function evaluate(alert: AlertRow, current: Window, previous: Window, hoursSince
   }
 }
 
-async function notify(alert: AlertRow, trip: Trip): Promise<void> {
-  if (!alert.webhook_url) return;
+async function notify(alert: AlertRow, trip: Trip): Promise<boolean> {
+  let sent = false;
+  if (alert.email && mailConfigured()) {
+    sent = await sendMail(alert.email, `[${alert.project_name}] ${alert.name}`, trip.message) || sent;
+  }
+  if (!alert.webhook_url) return sent;
   try {
+    await assertPublicHttpUrl(alert.webhook_url);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     await fetch(alert.webhook_url, {
@@ -148,8 +161,10 @@ async function notify(alert: AlertRow, trip: Trip): Promise<void> {
       }),
     });
     clearTimeout(timeout);
+    return true;
   } catch (e) {
     console.error(`[alerts] webhook failed for ${alert.id}:`, e instanceof Error ? e.message : e);
+    return sent;
   }
 }
 
@@ -186,7 +201,8 @@ export async function runAlertPass(): Promise<void> {
       const trip = evaluate(alert, windows.current, windows.previous, windows.hoursSince);
       if (!trip.fired) continue;
 
-      await notify(alert, trip);
+      const sent = await notify(alert, trip);
+      if (!sent) continue;
       await db.execute(sql`UPDATE alerts SET last_fired_at = NOW() WHERE id = ${alert.id}::uuid`);
       console.log(`[alerts] fired "${alert.name}" for ${alert.project_name}: ${trip.message}`);
     } catch (e) {
@@ -205,6 +221,7 @@ export function startAlertWorker(): void {
     if (!token) return;
     try {
       await runAlertPass();
+      await runDataQualityCheck();
     } catch (e) {
       console.error('[alerts] pass failed:', e instanceof Error ? e.message : e);
     } finally {

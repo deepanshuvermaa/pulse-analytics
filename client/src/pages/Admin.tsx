@@ -315,6 +315,12 @@ function Health() {
           change={undefined}
         />
         <StatCard label="Event partitions" value={d?.partitions?.length ?? 0} hint="One per month" />
+        <StatCard
+          label="Data-quality flags"
+          value={d?.dataQuality?.flags?.length ?? 0}
+          hint={d?.dataQuality?.flags?.join(', ') || 'Duplicates, crawlers, empty sessions, geo'}
+          invertColor
+        />
       </div>
 
       <Panel title="Per-project pipeline lag">

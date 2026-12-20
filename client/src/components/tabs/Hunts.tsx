@@ -87,6 +87,9 @@ export default function Hunts({ projectId, canEdit }: { projectId: string; canEd
 
   return (
     <div className="space-y-6">
+      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2">
+        Saving plans works here. Previews call public map services and can take a while. Running a hunt still needs the local runner or an external scraper.
+      </p>
       <Panel
         title="Hunt plans"
         action={canEdit && (

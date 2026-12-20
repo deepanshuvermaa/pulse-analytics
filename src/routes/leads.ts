@@ -12,6 +12,7 @@ import {
   normalizePhone, normalizeEmail, cleanText, isLeadStatus, LEAD_STATUSES, HOT_SCORE, type LeadInput,
 } from '../lib/leads.js';
 import { upsertLead, updateLead, sessionAttribution, notifyHotLead } from '../lib/leads-store.js';
+import { env } from '../config.js';
 import type { AppEnv, Project } from '../lib/types.js';
 
 const router = new Hono<AppEnv>();
@@ -250,7 +251,11 @@ router.get('/:projectId/summary', async (c) => {
        FROM leads WHERE project_id = ${project.id} GROUP BY 1 ORDER BY leads DESC`,
     pg`SELECT status, COUNT(*)::int AS leads FROM leads WHERE project_id = ${project.id} GROUP BY status`,
   ]);
-  return c.json({ ...totals, hotScore: HOT_SCORE, statuses: LEAD_STATUSES, bySource, byChannel, byStatus });
+  const notificationsConfigured = !!(env.LEADS_WEBHOOK_URL || (env.LEADS_TELEGRAM_BOT_TOKEN && env.LEADS_TELEGRAM_CHAT_ID));
+  return c.json({
+    ...totals, hotScore: HOT_SCORE, statuses: LEAD_STATUSES, bySource, byChannel, byStatus,
+    notificationsConfigured,
+  });
 });
 
 function csv(rows: Array<Record<string, unknown>>): string {

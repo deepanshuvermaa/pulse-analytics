@@ -7,6 +7,8 @@ import { resolveRange } from '../lib/time.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { requireProject } from '../middleware/project.js';
 import { enqueue } from '../lib/queue.js';
+import { derivedEventId, normaliseEventId } from '../lib/event-id.js';
+import { resolveVisitor, peekSession } from '../lib/identity.js';
 import type { AppEnv } from '../lib/types.js';
 
 const router = new Hono<AppEnv>();
@@ -20,6 +22,7 @@ const ingestSchema = z.object({
   properties: z.record(z.unknown()).optional(),
   timestamp: z.string().max(40).optional(),
   path: z.string().max(2048).optional(),
+  eventId: z.string().max(64).optional(),
 });
 
 router.post('/ingest', async (c) => {
@@ -36,16 +39,32 @@ router.post('/ingest', async (c) => {
 
   // Enqueue a durable custom event for downstream workers to attribute.
   try {
+    const timestamp = body.timestamp ?? new Date().toISOString();
+    const identity = body.userId
+      ? await resolveVisitor({
+          projectId: project.id, ip: '', userAgent: '', userId: body.userId,
+          identityMode: 'persistent', timezone: project.timezone,
+        })
+      : { visitorId: 'server', durable: false };
+    const open = body.userId ? await peekSession(project.id, identity.visitorId) : null;
+    const [last] = open ? [{ session_id: open }] : ((await db.execute(sql`
+      SELECT session_id FROM sessions
+      WHERE project_id = ${project.id} AND visitor_id = ${identity.visitorId}
+      ORDER BY started_at DESC LIMIT 1
+    `)) as unknown as Array<{ session_id: string }>);
     await enqueue({
       projectId: project.id,
+      eventId: normaliseEventId(body.eventId) ?? derivedEventId([
+        project.id, body.event, body.userId ?? '', body.path ?? '', timestamp, String(body.amount ?? ''),
+      ]),
       type: 'custom',
       name: body.event.slice(0, 120),
       path: body.path ?? null,
       referrerHost: null,
       source: 'Payment',
       channel: 'Payment',
-      visitorId: body.userId ?? 'server',
-      sessionId: `srv-${Date.now()}`,
+      visitorId: identity.visitorId,
+      sessionId: last?.session_id ?? `pay-${normaliseEventId(body.eventId) ?? 'unattributed'}`,
       userId: body.userId ?? null,
       country: null,
       region: null,
@@ -53,13 +72,14 @@ router.post('/ingest', async (c) => {
       device: 'server',
       browser: 'server',
       os: 'server',
+      userAgent: null,
       utmSource: null,
       utmMedium: null,
       utmCampaign: null,
       utmTerm: null,
       utmContent: null,
       payload: { amount: body.amount ?? null, currency: body.currency ?? null, properties: body.properties ?? null },
-      timestamp: body.timestamp ?? new Date().toISOString(),
+      timestamp,
     });
   } catch (e) {
     console.error('[payments] enqueue failed:', e instanceof Error ? e.message : e);
@@ -84,12 +104,16 @@ router.get('/:projectId/overview', async (c) => {
   const range = resolveRange({ preset: q('preset'), from: q('from'), to: q('to') }, project.timezone);
 
   const rows = (await db.execute(sql`
-    SELECT COALESCE(SUM(conversion_value), 0)::double precision AS revenue, COALESCE(SUM(conversions),0)::bigint AS conversions
-    FROM daily_stats
-    WHERE project_id = ${project.id} AND day >= ${range.fromDate}::date AND day <= ${range.toDate}::date
+    SELECT COALESCE(SUM((payload->>'amount')::double precision), 0) AS revenue,
+           COUNT(*)::bigint AS conversions
+    FROM events
+    WHERE project_id = ${project.id}
+      AND type = 'custom'
+      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+      AND payload ? 'amount'
   `)) as unknown as Array<{ revenue: number; conversions: string }> ;
 
-  const revenue = rows?.[0]?.revenue ?? 0;
+  const revenue = Number(rows?.[0]?.revenue ?? 0);
   const conversions = Number(rows?.[0]?.conversions ?? 0);
   return c.json({ range: { from: range.fromDate, to: range.toDate }, revenue, conversions });
 });
@@ -100,10 +124,13 @@ router.get('/:projectId/timeseries', async (c) => {
   const range = resolveRange({ preset: q('preset'), from: q('from'), to: q('to') }, project.timezone);
 
   const rows = (await db.execute(sql`
-    SELECT day, conversion_value::double precision AS revenue, conversions
-    FROM daily_stats
-    WHERE project_id = ${project.id} AND day >= ${range.fromDate}::date AND day <= ${range.toDate}::date
-    ORDER BY day ASC
+    SELECT to_char(timestamp AT TIME ZONE ${project.timezone}, 'YYYY-MM-DD') AS day,
+           COALESCE(SUM((payload->>'amount')::double precision), 0) AS revenue,
+           COUNT(*)::bigint AS conversions
+    FROM events
+    WHERE project_id = ${project.id} AND type = 'custom' AND payload ? 'amount'
+      AND timestamp >= ${range.fromIso}::timestamptz AND timestamp < ${range.toIso}::timestamptz
+    GROUP BY 1 ORDER BY 1
   `)) as unknown as Array<{ day: string; revenue: number; conversions: string }>;
 
   return c.json({ range: { from: range.fromDate, to: range.toDate }, series: rows.map(r => ({ day: r.day, revenue: r.revenue, conversions: Number(r.conversions) })) });
@@ -115,10 +142,14 @@ router.get('/:projectId/channels', async (c) => {
   const range = resolveRange({ preset: q('preset'), from: q('from'), to: q('to') }, project.timezone);
 
   const rows = (await db.execute(sql`
-    SELECT COALESCE(channel, 'Unknown') AS channel, SUM(conversion_value)::double precision AS revenue, COUNT(*)::int AS sessions
-    FROM sessions
-    WHERE project_id = ${project.id} AND started_at >= ${range.fromIso}::timestamptz AND started_at < ${range.toIso}::timestamptz
-    GROUP BY COALESCE(channel, 'Unknown') ORDER BY revenue DESC LIMIT 100
+    SELECT COALESCE(s.channel, 'Unknown') AS channel,
+           COALESCE(SUM((e.payload->>'amount')::double precision), 0) AS revenue,
+           COUNT(*)::int AS sessions
+    FROM events e
+    LEFT JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id
+    WHERE e.project_id = ${project.id} AND e.type = 'custom' AND e.payload ? 'amount'
+      AND e.timestamp >= ${range.fromIso}::timestamptz AND e.timestamp < ${range.toIso}::timestamptz
+    GROUP BY 1 ORDER BY revenue DESC LIMIT 100
   `)) as unknown as Array<{ channel: string; revenue: number; sessions: number }>;
 
   return c.json({ range: { from: range.fromDate, to: range.toDate }, channels: rows });

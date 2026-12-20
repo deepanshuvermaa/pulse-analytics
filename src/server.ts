@@ -43,9 +43,12 @@ app.use('/api/collect/*', cors({ origin: '*', credentials: false, allowMethods: 
 app.use('/api/collect', cors({ origin: '*', credentials: false, allowMethods: ['POST', 'OPTIONS'] }));
 // Lead forms post from customer sites too.
 app.use('/api/leads/capture', cors({ origin: '*', credentials: false, allowMethods: ['POST', 'OPTIONS'] }));
+// Public read API is called from browsers on customer sites, so it must answer
+// preflight before the credentialed /api/* rule.
+app.use('/api/v1/*', cors({ origin: '*', credentials: false, allowMethods: ['GET', 'OPTIONS'] }));
 
 app.use('/api/*', async (c, next) => {
-  if (c.req.path.startsWith('/api/collect') || c.req.path === '/api/leads/capture') return next();
+  if (c.req.path.startsWith('/api/collect') || c.req.path === '/api/leads/capture' || c.req.path.startsWith('/api/v1')) return next();
   return cors({
     origin: env.IS_PROD ? env.CORS_ORIGIN : '*',
     credentials: true,
@@ -74,7 +77,6 @@ app.route('/api/admin', admin);
 app.route('/api/suggestions', suggestions);
 
 // Read-only public API for scripts and AI agents, keyed per project.
-app.use('/api/v1/*', cors({ origin: '*', credentials: false, allowMethods: ['GET', 'OPTIONS'] }));
 app.route('/api/v1', v1);
 app.route('/api/payments', payments);
 app.route('/api/leads', leads);
@@ -146,6 +148,10 @@ app.get('/health/deep', async (c) => {
   );
 });
 
+app.use('/mcp/*', cors({ origin: '*', credentials: false, allowMethods: ['GET', 'POST', 'OPTIONS'] }));
+app.use('/mcp', cors({ origin: '*', credentials: false, allowMethods: ['GET', 'POST', 'OPTIONS'] }));
+app.route('/mcp', mcpServer);
+
 // SPA in production. Order matters: assets first, then the catch-all.
 if (env.IS_PROD) {
   app.use('/assets/*', serveStatic({ root: './dist/client' }));
@@ -215,9 +221,6 @@ main().catch((e) => {
   console.error('Fatal startup error:', e);
   process.exit(1);
 });
-
-app.use('/mcp/*', cors({ origin: '*', credentials: false, allowMethods: ['GET', 'POST', 'OPTIONS'] }));
-app.route('/mcp', mcpServer);
 
 /**
  * Expose the app on `globalThis` so the in-process MCP server can dispatch
