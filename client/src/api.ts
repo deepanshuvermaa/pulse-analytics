@@ -137,6 +137,8 @@ export const api = {
     json(`/analytics/${id}/errors/${fingerprint}/resolve?resolved=${resolved}`, { method: 'POST' }),
   heatmap: (id: string, path: string, q: Query = {}) =>
     json(`/analytics/${id}/heatmap${toQueryString({ ...q, path })}`),
+  sessions: (id: string, q: Query = {}) => json(`/analytics/${id}/sessions${toQueryString(q)}`),
+  sessionTimeline: (id: string, sessionId: string) => json(`/analytics/${id}/sessions/${encodeURIComponent(sessionId)}`),
   scrollmap: (id: string, path: string, q: Query = {}) =>
     json(`/analytics/${id}/scrollmap${toQueryString({ ...q, path })}`),
   /** One report as CSV. A plain link can't carry the bearer token, so fetch then save. */

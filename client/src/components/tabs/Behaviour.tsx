@@ -5,6 +5,7 @@ import { api } from '../../api';
 import { useReport, useAsync } from '../../lib/useReport';
 import { formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, DataTable, Spinner, Pill, StatCard } from '../ui';
+import { SessionsLink } from './Sessions';
 
 /**
  * "Where do users leave, and why."
@@ -78,7 +79,7 @@ export default function Behaviour({ projectId, state }: { projectId: string; sta
 
       <FlowDiagram projectId={projectId} state={state} startPath={selected} />
 
-      <Panel title="Frustration signals by page">
+      <Panel title="Frustration signals by page" action={<SessionsLink flag="frustrated" label="Frustrated sessions" />}>
         {frustration.loading && !frustration.data ? (
           <Spinner />
         ) : (
@@ -332,7 +333,7 @@ function FormAbandonment({ data }: { data: any }) {
   if (!data) return null;
 
   return (
-    <Panel title="Form completion">
+    <Panel title="Form completion" action={<SessionsLink flag="form_abandon" label="Sessions that abandoned" />}>
       <div className="p-5 grid grid-cols-3 gap-4 border-b border-meadow-100">
         <StatCard label="Forms started" value={data.starts ?? 0} />
         <StatCard label="Forms submitted" value={data.submits ?? 0} />

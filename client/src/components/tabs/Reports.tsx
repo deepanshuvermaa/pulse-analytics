@@ -4,6 +4,7 @@ import { api } from '../../api';
 import { useReport } from '../../lib/useReport';
 import { countryName, formatDuration, formatMs, formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, DataTable, Spinner, BarRow, StatCard, Pill } from '../ui';
+import { SessionsLink } from './Sessions';
 
 function ExportButton({ projectId, report, query }: { projectId: string; report: string; query: any }) {
   return (
@@ -292,10 +293,13 @@ export function Errors({ projectId, state, canEdit }: { projectId: string; state
     <Panel
       title={`JavaScript errors — ${formatNumber(errors.data?.total ?? 0)} in ${formatNumber(errors.data?.groups ?? 0)} groups`}
       action={
-        <label className="flex items-center gap-1.5 text-xs text-forest-muted cursor-pointer">
-          <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
-          Show resolved
-        </label>
+        <div className="flex items-center gap-4">
+          <SessionsLink flag="error" label="Sessions with errors" />
+          <label className="flex items-center gap-1.5 text-xs text-forest-muted cursor-pointer">
+            <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
+            Show resolved
+          </label>
+        </div>
       }
     >
       {errors.loading && !errors.data ? (

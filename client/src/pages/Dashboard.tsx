@@ -20,6 +20,7 @@ import Hunts from '../components/tabs/Hunts';
 import Sites from '../components/tabs/Sites';
 import Interactions from '../components/tabs/Interactions';
 import ActiveUsers from '../components/tabs/ActiveUsers';
+import Sessions from '../components/tabs/Sessions';
 import { Pages, Sources, Performance, Errors, Retention } from '../components/tabs/Reports';
 
 const TABS = [
@@ -29,6 +30,7 @@ const TABS = [
   { key: 'retention', label: 'Users & retention' },
   { key: 'pages', label: 'Pages' },
   { key: 'interactions', label: 'Interactions' },
+  { key: 'sessions', label: 'Sessions' },
   { key: 'sources', label: 'Sources' },
   { key: 'heatmap', label: 'Heatmap' },
   { key: 'revenue', label: 'Revenue' },
@@ -143,6 +145,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         {tab === 'interactions' && <Interactions projectId={id} state={state} />}
         {tab === 'sources' && <Sources projectId={id} state={state} />}
         {tab === 'heatmap' && <Heatmap projectId={id} state={state} />}
+        {tab === 'sessions' && <Sessions projectId={id} state={state} />}
         {tab === 'revenue' && <Revenue projectId={id} state={state} />}
         {tab === 'leads' && <Leads projectId={id} canEdit={canEdit} />}
         {tab === 'hunts' && <Hunts projectId={id} canEdit={canEdit} />}

@@ -23,6 +23,7 @@ import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
 import { interactions, scrollMap } from '../lib/interactions.js';
 import { activeUsers } from '../lib/active-users.js';
+import { listSessions, sessionTimeline, SESSION_FLAGS, type SessionFlag } from '../lib/sessions-explorer.js';
 
 const analytics = new Hono<AppEnv>();
 analytics.use('*', authMiddleware);
@@ -300,6 +301,30 @@ analytics.post('/:projectId/errors/:fingerprint/resolve', requireProject('member
 // ─────────────────────────────────────────────────────────────
 // Realtime
 // ─────────────────────────────────────────────────────────────
+
+/** Individual sessions, newest first, keyset-paginated. Not cached: it is a browse view. */
+analytics.get('/:projectId/sessions', async (c) => {
+  const project = c.get('project');
+  const { range, filters } = context(c, project);
+  const flagParam = c.req.query('flag');
+  const flag = (SESSION_FLAGS as readonly string[]).includes(flagParam ?? '') ? (flagParam as SessionFlag) : undefined;
+  const data = await listSessions(project.id, range, filters, {
+    flag,
+    cursor: c.req.query('cursor'),
+    limit: Number(c.req.query('limit')) || 50,
+  });
+  return c.json({ ...meta(range, filters), flag: flag ?? null, ...data });
+});
+
+/** Every event of one session in order, plus the visitor's other sessions in persistent mode. */
+analytics.get('/:projectId/sessions/:sessionId', async (c) => {
+  const project = c.get('project');
+  const sessionId = c.req.param('sessionId') ?? '';
+  if (!sessionId || sessionId.length > 40) return c.json({ error: 'Not found' }, 404);
+  const data = await sessionTimeline(project.id, sessionId, project.identityMode);
+  if (!data) return c.json({ error: 'Not found' }, 404);
+  return c.json(data);
+});
 
 /** How far down one page visitors get, in 5% bands, with the average fold. */
 analytics.get('/:projectId/scrollmap', async (c) => {
