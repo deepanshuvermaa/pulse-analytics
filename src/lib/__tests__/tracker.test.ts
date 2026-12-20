@@ -174,6 +174,29 @@ describe('tracker semantics', () => {
     const end = (await sentEvents(fetchMock, beaconMock)).find((e) => e.t === 'session_end');
     expect(end?.props?.engaged_sec).toBe(35);
   });
+
+  it('counts the first screen as seen even without scrolling', async () => {
+    Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 4000 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1000 });
+    install();
+    window.dispatchEvent(new Event('pagehide'));
+    const end = (await sentEvents(fetchMock, beaconMock)).find((e) => e.t === 'session_end');
+    expect(end?.props).toMatchObject({ seen_pct: 25, vh: 1000, dh: 4000, scroll_depth: 0 });
+  });
+
+  it('flags a 404 from the navigation response status', async () => {
+    const original = performance.getEntriesByType;
+    performance.getEntriesByType = ((type: string) =>
+      (type === 'navigation' ? [{ responseStatus: 404 }] : [])) as unknown as typeof performance.getEntriesByType;
+    try {
+      install();
+      vi.advanceTimersByTime(3500);
+      const hits = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'not_found');
+      expect(hits).toHaveLength(1);
+    } finally {
+      performance.getEntriesByType = original;
+    }
+  });
 });
 
 declare global {

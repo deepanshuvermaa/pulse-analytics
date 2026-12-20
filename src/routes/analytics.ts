@@ -21,7 +21,8 @@ import { errorsInRange } from '../lib/errors-report.js';
 import { invalidateProject } from '../lib/cache.js';
 import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
-import { interactions } from '../lib/interactions.js';
+import { interactions, scrollMap } from '../lib/interactions.js';
+import { activeUsers } from '../lib/active-users.js';
 
 const analytics = new Hono<AppEnv>();
 analytics.use('*', authMiddleware);
@@ -246,6 +247,15 @@ analytics.get('/:projectId/retention', async (c) => {
   return c.json({ ...meta(range, filters), filtersIgnored: true, ...data });
 });
 
+/** DAU/WAU/MAU, stickiness and weekly lifecycle. Visitor-level, so filters do not apply. */
+analytics.get('/:projectId/active-users', async (c) => {
+  const project = c.get('project');
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('active-users'), await rangeCacheOpen(project.id, range), () =>
+    activeUsers(project.id, range, project.identityMode));
+  return c.json({ ...meta(range, filters), filtersIgnored: true, ...data });
+});
+
 /** Why a cohort fails to convert, without picking a specific exit page first. */
 analytics.get('/:projectId/lift', async (c) => {
   const project = c.get('project');
@@ -290,6 +300,17 @@ analytics.post('/:projectId/errors/:fingerprint/resolve', requireProject('member
 // ─────────────────────────────────────────────────────────────
 // Realtime
 // ─────────────────────────────────────────────────────────────
+
+/** How far down one page visitors get, in 5% bands, with the average fold. */
+analytics.get('/:projectId/scrollmap', async (c) => {
+  const project = c.get('project');
+  const path = c.req.query('path');
+  if (!path) return c.json({ error: 'path query parameter is required' }, 400);
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('scrollmap', { path }), await rangeCacheOpen(project.id, range), () =>
+    scrollMap(project.id, range, filters, path));
+  return c.json({ ...meta(range, filters), path, ...data });
+});
 
 /**
  * Click heatmap for one page.

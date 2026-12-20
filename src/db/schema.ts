@@ -324,12 +324,17 @@ export const goals = pgTable('goals', {
   id: uuid('id').primaryKey().defaultRandom(),
   projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
   name: varchar('name', { length: 120 }).notNull(),
-  /** 'pageview' matches path, 'event' matches a custom event name. */
+  /**
+   * 'pageview' matches path, 'event' matches a custom event name, 'scroll' and
+   * 'engaged' match a page whose visit reached `threshold` (% scrolled / seconds engaged).
+   */
   kind: varchar('kind', { length: 16 }).notNull(),
   /** Exact path, glob with `*`, or custom event name. */
   matchValue: varchar('match_value', { length: 512 }).notNull(),
-  /** 'exact' | 'contains' | 'starts_with' | 'regex' — pageview goals only. */
+  /** 'exact' | 'contains' | 'starts_with' | 'regex' — path-based goals only. */
   matchType: varchar('match_type', { length: 16 }).default('exact').notNull(),
+  /** Scroll percent (1-100) or engaged seconds for 'scroll' / 'engaged' goals. */
+  threshold: integer('threshold'),
   /** Optional fixed monetary value per conversion. */
   value: doublePrecision('value').default(0).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

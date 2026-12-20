@@ -29,12 +29,21 @@ router.use('/:projectId', async (c, next) => {
   await next();
 });
 
-const goalSchema = z.object({
+export const goalSchema = z.object({
   name: z.string().min(1).max(120),
-  kind: z.enum(['pageview', 'event']),
+  kind: z.enum(['pageview', 'event', 'scroll', 'engaged']),
   matchValue: z.string().min(1).max(512),
   matchType: z.enum(['exact', 'contains', 'starts_with', 'regex']).default('exact'),
   value: z.number().min(0).max(1_000_000).default(0),
+  /** Percent scrolled (scroll goals) or seconds engaged (engaged goals). */
+  threshold: z.number().int().min(1).max(3600).optional(),
+}).superRefine((g, ctx) => {
+  if (g.kind === 'scroll' && !(g.threshold && g.threshold <= 100)) {
+    ctx.addIssue({ code: 'custom', path: ['threshold'], message: 'Scroll goals need a percent between 1 and 100' });
+  }
+  if (g.kind === 'engaged' && !g.threshold) {
+    ctx.addIssue({ code: 'custom', path: ['threshold'], message: 'Engaged-time goals need a number of seconds' });
+  }
 });
 
 router.get('/:projectId', async (c) => {
@@ -62,6 +71,7 @@ router.post('/:projectId', requireProject('member'), async (c) => {
     matchValue: body.data.matchValue,
     matchType: body.data.matchType,
     value: body.data.value,
+    threshold: body.data.kind === 'scroll' || body.data.kind === 'engaged' ? body.data.threshold : null,
   }).returning();
 
   // A new goal changes conversion history, so past days must be recomputed.
@@ -138,6 +148,7 @@ router.get('/:projectId/report', async (c) => {
         kind: g.kind,
         matchValue: g.matchValue,
         matchType: g.matchType,
+        threshold: g.threshold,
         conversions,
         converters: Number(row?.converters ?? 0),
         value: Number(row?.value ?? 0),

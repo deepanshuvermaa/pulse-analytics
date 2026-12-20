@@ -19,13 +19,14 @@ import Leads from '../components/tabs/Leads';
 import Hunts from '../components/tabs/Hunts';
 import Sites from '../components/tabs/Sites';
 import Interactions from '../components/tabs/Interactions';
+import ActiveUsers from '../components/tabs/ActiveUsers';
 import { Pages, Sources, Performance, Errors, Retention } from '../components/tabs/Reports';
 
 const TABS = [
   { key: 'overview', label: 'Overview' },
   { key: 'behaviour', label: 'Behaviour' },
   { key: 'funnels', label: 'Funnels' },
-  { key: 'retention', label: 'Retention' },
+  { key: 'retention', label: 'Users & retention' },
   { key: 'pages', label: 'Pages' },
   { key: 'interactions', label: 'Interactions' },
   { key: 'sources', label: 'Sources' },
@@ -132,7 +133,12 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         {tab === 'overview' && <Overview projectId={id} state={state} identityMode={project.identityMode} canEdit={canEdit} />}
         {tab === 'behaviour' && <Behaviour projectId={id} state={state} />}
         {tab === 'funnels' && <Funnels projectId={id} state={state} canEdit={canEdit} />}
-        {tab === 'retention' && <Retention projectId={id} state={state} />}
+        {tab === 'retention' && (
+          <div className="space-y-6">
+            <ActiveUsers projectId={id} state={state} />
+            <Retention projectId={id} state={state} />
+          </div>
+        )}
         {tab === 'pages' && <Pages projectId={id} state={state} />}
         {tab === 'interactions' && <Interactions projectId={id} state={state} />}
         {tab === 'sources' && <Sources projectId={id} state={state} />}

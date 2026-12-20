@@ -510,15 +510,22 @@ function ApiKeys({ projectId }: { projectId: string }) {
 function Goals({ projectId, state, canEdit }: { projectId: string; state: QueryState; canEdit: boolean }) {
   const report = useAsync(() => api.goalReport(projectId, state.query), [projectId, state.signature]);
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ name: '', kind: 'pageview', matchValue: '', matchType: 'exact', value: 0 });
+  const blank = { name: '', kind: 'pageview', matchValue: '', matchType: 'exact', value: 0, threshold: 75 };
+  const [form, setForm] = useState(blank);
+  const pathBased = form.kind !== 'event';
+  const measured = form.kind === 'scroll' || form.kind === 'engaged';
   const [error, setError] = useState<string | null>(null);
 
   async function create() {
     setError(null);
     try {
-      await api.createGoal(projectId, { ...form, value: Number(form.value) || 0 });
+      await api.createGoal(projectId, {
+        ...form,
+        value: Number(form.value) || 0,
+        threshold: measured ? Number(form.threshold) || undefined : undefined,
+      });
       setAdding(false);
-      setForm({ name: '', kind: 'pageview', matchValue: '', matchType: 'exact', value: 0 });
+      setForm(blank);
       report.reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not create goal');
@@ -549,8 +556,10 @@ function Goals({ projectId, state, canEdit }: { projectId: string; state: QueryS
             <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })} className={field}>
               <option value="pageview">Page visit</option>
               <option value="event">Custom event</option>
+              <option value="scroll">Scrolled page</option>
+              <option value="engaged">Engaged on page</option>
             </select>
-            {form.kind === 'pageview' && (
+            {pathBased && (
               <select value={form.matchType} onChange={(e) => setForm({ ...form, matchType: e.target.value })} className={field}>
                 <option value="exact">is</option>
                 <option value="starts_with">starts with</option>
@@ -559,11 +568,26 @@ function Goals({ projectId, state, canEdit }: { projectId: string; state: QueryS
               </select>
             )}
             <input
-              placeholder={form.kind === 'pageview' ? '/thank-you' : 'signup_completed'}
+              placeholder={form.kind === 'event' ? 'signup_completed' : form.kind === 'pageview' ? '/thank-you' : '/blog/*'}
               value={form.matchValue}
               onChange={(e) => setForm({ ...form, matchValue: e.target.value })}
               className={`${field} flex-1 min-w-[140px]`}
             />
+            {measured && (
+              <label className="inline-flex items-center gap-1 text-xs text-forest-muted">
+                at least
+                <input
+                  type="number"
+                  min={1}
+                  max={form.kind === 'scroll' ? 100 : 3600}
+                  value={form.threshold}
+                  onChange={(e) => setForm({ ...form, threshold: Number(e.target.value) })}
+                  className={`${field} w-20`}
+                  aria-label={form.kind === 'scroll' ? 'Scroll percent' : 'Engaged seconds'}
+                />
+                {form.kind === 'scroll' ? '% scrolled' : 'seconds'}
+              </label>
+            )}
             <input
               type="number"
               placeholder="Value"
@@ -589,7 +613,7 @@ function Goals({ projectId, state, canEdit }: { projectId: string; state: QueryS
         empty={<EmptyState icon={Target} title="No goals defined" hint="A goal turns a page visit or custom event into a conversion, so every report can split by converted vs not." />}
         columns={[
           { key: 'name', header: 'Goal', render: (g: any) => <span className="font-medium text-forest">{g.name}</span> },
-          { key: 'match', header: 'Matches', render: (g: any) => <code className="text-xs text-forest-muted">{g.kind === 'event' ? g.matchValue : `${g.matchType} ${g.matchValue}`}</code> },
+          { key: 'match', header: 'Matches', render: (g: any) => <code className="text-xs text-forest-muted">{goalMatchLabel(g)}</code> },
           { key: 'conversions', header: 'Conversions', align: 'right', render: (g: any) => formatNumber(g.conversions) },
           { key: 'rate', header: 'Rate', align: 'right', render: (g: any) => <Pill>{g.conversionRate}%</Pill> },
           ...(canEdit ? [{
@@ -604,6 +628,14 @@ function Goals({ projectId, state, canEdit }: { projectId: string; state: QueryS
       />
     </Panel>
   );
+}
+
+export function goalMatchLabel(g: { kind: string; matchType: string; matchValue: string; threshold?: number | null }): string {
+  if (g.kind === 'event') return g.matchValue;
+  const page = `${g.matchType} ${g.matchValue}`;
+  if (g.kind === 'scroll') return `${page}, scrolled ${g.threshold}%+`;
+  if (g.kind === 'engaged') return `${page}, engaged ${g.threshold}s+`;
+  return page;
 }
 
 const ALERT_LABELS: Record<string, string> = {

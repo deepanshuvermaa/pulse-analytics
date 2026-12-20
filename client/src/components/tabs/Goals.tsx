@@ -4,6 +4,7 @@ import { api } from '../../api';
 import { useAsync } from '../../lib/useReport';
 import { formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, Spinner, DataTable, StatCard } from '../ui';
+import { goalMatchLabel } from './Settings';
 
 /**
  * Dedicated Goals tab.
@@ -66,7 +67,7 @@ export default function Goals({ projectId, state, canEdit: _canEdit }: { project
                   </div>
                 ),
               },
-              { key: 'matchValue', header: 'Match', render: (r: any) => <code className="text-xs bg-meadow-50 px-1.5 py-0.5 rounded">{r.matchValue}</code> },
+              { key: 'matchValue', header: 'Match', render: (r: any) => <code className="text-xs bg-meadow-50 px-1.5 py-0.5 rounded">{goalMatchLabel(r)}</code> },
               { key: 'conversions', header: 'Conversions', align: 'right', render: (r: any) => formatNumber(r.conversions ?? 0) },
               { key: 'converters', header: 'Visitors', align: 'right', render: (r: any) => formatNumber(r.converters ?? 0) },
               { key: 'rate', header: 'Rate', align: 'right', render: (r: any) => `${r.conversionRate ?? 0}%` },

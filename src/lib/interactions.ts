@@ -86,3 +86,43 @@ export function fileName(url: string): string {
     return url;
   }
 }
+
+/**
+ * Scroll map for one page: the share of page views that brought each 5% band
+ * of the page on screen, plus the average fold (how much of the page the first
+ * screen shows). Uses seen_pct from session_end, so a view that never scrolled
+ * still counts its first screen as seen.
+ */
+export async function scrollMap(projectId: string, range: DayRange, filters: Filters, path: string) {
+  const where = sql`${scope(projectId, range, { ...filters, path: undefined }, 'session_end')}
+    AND COALESCE(e.payload->>'path', e.path) = ${path}
+    AND (e.payload->>'seen_pct') ~ '^[0-9]+(\.[0-9]+)?$'`;
+  const [bands, [totals]] = await Promise.all([
+    rows(sql`
+      SELECT LEAST(100, FLOOR((e.payload->>'seen_pct')::numeric / 5) * 5)::int AS band, COUNT(*) AS views
+      FROM events e WHERE ${where}
+      GROUP BY 1
+    `),
+    rows(sql`
+      SELECT COUNT(*) AS views,
+             AVG(LEAST(100, 100.0 * (e.payload->>'vh')::numeric / NULLIF((e.payload->>'dh')::numeric, 0)))
+               FILTER (WHERE (e.payload->>'vh') ~ '^[0-9]+$' AND (e.payload->>'dh') ~ '^[0-9]+$') AS fold
+      FROM events e WHERE ${where}
+    `),
+  ]);
+  return buildScrollMap(bands.map((b) => ({ band: n(b.band), views: n(b.views) })), n(totals?.views), totals?.fold);
+}
+
+/** Cumulative reach per 5% band: a view that saw 60% of the page reached every band up to 60. */
+export function buildScrollMap(bands: Array<{ band: number; views: number }>, samples: number, fold: unknown) {
+  const reach: Array<{ pct: number; reached: number }> = [];
+  for (let pct = 0; pct <= 100; pct += 5) {
+    const atLeast = bands.filter((b) => b.band >= pct).reduce((s, b) => s + b.views, 0);
+    reach.push({ pct, reached: samples ? Math.round((atLeast / samples) * 1000) / 10 : 0 });
+  }
+  return {
+    samples,
+    foldPct: fold === null || fold === undefined ? null : Math.round(n(fold)),
+    bands: reach,
+  };
+}

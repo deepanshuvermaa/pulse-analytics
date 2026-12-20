@@ -84,6 +84,7 @@
   var currentPath = pageKey();
   var pageStart = Date.now();
   var maxScroll = 0;
+  var maxSeen = 0;
   var lastPath = null;
   var lastPathAt = 0;
   var pageEnded = false;
@@ -240,6 +241,7 @@
 
     pageStart = now;
     maxScroll = 0;
+    maxSeen = 0;
     currentPath = path;
     pageEnded = false;
     engagedMs = 0;
@@ -280,7 +282,17 @@
     return null;
   }
 
+  // The HTTP status of the page load itself, where the browser exposes it
+  // (Chrome/Edge 109+, Firefox 129+). Cleared on the first SPA route change.
+  var navStatus = (function () {
+    try {
+      var nav = performance.getEntriesByType('navigation')[0];
+      return (nav && nav.responseStatus) || 0;
+    } catch (e) { return 0; }
+  })();
+
   function looksNotFound() {
+    if (navStatus === 404) return true;
     if (document.querySelector && document.querySelector('meta[name="pulse-404"]')) return true;
     return /(^|\D)404(\D|$)|page not found|^not found/i.test(document.title || '');
   }
@@ -322,11 +334,17 @@
     pageEnded = true;
     if (abandoning && formState.started && !formState.submitted) reportFormAbandon();
     tickEngaged();
+    measureSeen();
 
     track('session_end', {
       duration: Math.round((Date.now() - pageStart) / 1000),
       engaged_sec: Math.round(engagedMs / 1000),
       scroll_depth: maxScroll,
+      // Share of the page that was on screen at some point, so a visitor who
+      // never scrolled still "saw" the first screen. Feeds the scroll map.
+      seen_pct: maxSeen,
+      vh: window.innerHeight,
+      dh: document.documentElement.scrollHeight,
       path: currentPath
     });
     flush(useBeacon !== false);
@@ -338,6 +356,7 @@
 
     var leaving = currentPath;
     endPage(false, false);
+    navStatus = 0;
     lastPathAt = Date.now();
     resetFormState();
     pageview();
@@ -352,11 +371,19 @@
     scrollScheduled = true;
     requestAnimationFrame(function () {
       scrollScheduled = false;
+      measureSeen();
       var scrollable = document.documentElement.scrollHeight - window.innerHeight;
       if (scrollable <= 0) { maxScroll = 100; return; }
       var pct = Math.round((window.scrollY / scrollable) * 100);
       if (pct > maxScroll) maxScroll = Math.min(pct, 100);
     });
+  }
+
+  function measureSeen() {
+    var height = document.documentElement.scrollHeight;
+    if (!height) return;
+    var pct = Math.round(((window.scrollY + window.innerHeight) / height) * 100);
+    if (pct > maxSeen) maxSeen = Math.min(pct, 100);
   }
 
   // ── Click handling: autocapture, rage clicks, dead clicks ─

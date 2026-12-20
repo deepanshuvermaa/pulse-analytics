@@ -711,5 +711,8 @@ async function createFeatureTables(sql: Sql): Promise<void> {
       created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_annotations_project_day ON annotations(project_id, day);
+
+    -- Scroll-depth goals store a percent, engaged-time goals a number of seconds.
+    ALTER TABLE goals ADD COLUMN IF NOT EXISTS threshold INTEGER;
   `);
 }

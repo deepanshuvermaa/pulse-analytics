@@ -11,7 +11,7 @@
  */
 
 import { db } from '../db/index.js';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { acquireLock, releaseLock } from '../lib/redis.js';
 import { addDays, todayIn, normalizeTimezone } from '../lib/time.js';
 import { invalidateProject } from '../lib/cache.js';
@@ -32,10 +32,11 @@ interface ProjectRow {
 
 interface GoalRow {
   id: string;
-  kind: 'pageview' | 'event';
+  kind: 'pageview' | 'event' | 'scroll' | 'engaged';
   match_value: string;
   match_type: 'exact' | 'contains' | 'starts_with' | 'regex';
   value: number;
+  threshold: number | null;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -59,7 +60,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
   // still count, including those after midnight, for as long as the session stays open.
 
   const goals = (await db.execute(sql`
-    SELECT id::text, kind, match_value, match_type, value FROM goals WHERE project_id = ${pid}
+    SELECT id::text, kind, match_value, match_type, value, threshold FROM goals WHERE project_id = ${pid}
   `)) as unknown as GoalRow[];
 
   await db.transaction(async (tx) => {
@@ -429,19 +430,33 @@ function goalPredicate(goal: GoalRow) {
         return sql`(e.type = 'custom' AND e.name = ${v})`;
     }
   }
+  if (goal.kind === 'scroll' || goal.kind === 'engaged') {
+    // session_end closes one page view and carries the page it closed in
+    // payload.path; on an SPA the event's own path can already be the next route.
+    const key = goal.kind === 'scroll' ? 'scroll_depth' : 'engaged_sec';
+    const path = sql`COALESCE(e.payload->>'path', e.path, '')`;
+    return sql`(e.type = 'session_end' AND ${pathMatch(path, goal)}
+      AND (e.payload->>${key}) ~ '^[0-9]+(\\.[0-9]+)?$'
+      AND (e.payload->>${key})::numeric >= ${goal.threshold ?? 0})`;
+  }
+  return sql`(e.type = 'pageview' AND ${pathMatch(sql`COALESCE(e.path, '')`, goal)})`;
+}
+
+function pathMatch(path: SQL, goal: GoalRow) {
+  const v = goal.match_value;
   switch (goal.match_type) {
     case 'contains':
-      return sql`(e.type = 'pageview' AND POSITION(${v} IN COALESCE(e.path, '')) > 0)`;
+      return sql`POSITION(${v} IN ${path}) > 0`;
     case 'starts_with':
-      return sql`(e.type = 'pageview' AND LEFT(COALESCE(e.path, ''), LENGTH(${v})) = ${v})`;
+      return sql`LEFT(${path}, LENGTH(${v})) = ${v}`;
     case 'regex':
-      return sql`(e.type = 'pageview' AND COALESCE(e.path, '') ~ ${v})`;
+      return sql`${path} ~ ${v}`;
     default:
       if (v.endsWith('*')) {
         const prefix = v.slice(0, -1);
-        return sql`(e.type = 'pageview' AND LEFT(COALESCE(e.path, ''), ${prefix.length}) = ${prefix})`;
+        return sql`LEFT(${path}, ${prefix.length}) = ${prefix}`;
       }
-      return sql`(e.type = 'pageview' AND e.path = ${v})`;
+      return sql`${path} = ${v}`;
   }
 }
 
