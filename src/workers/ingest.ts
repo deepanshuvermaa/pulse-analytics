@@ -2,10 +2,9 @@
  * Ingest worker: drains the Redis Stream into Postgres.
  *
  * At-least-once delivery. Messages are only ACKed after the transaction commits,
- * so a crash mid-flush replays the batch rather than losing it. Duplicate replays
- * are harmless: every downstream rollup is a full recompute of its day, and the
- * event id is generated client-of-Postgres-side per row so a replayed batch
- * cannot violate the primary key.
+ * so a crash mid-flush replays the batch rather than losing it. Retries that
+ * reuse the original `event_id` and timestamp are dropped by
+ * `ON CONFLICT DO NOTHING` on `(project_id, event_id, timestamp)`.
  */
 
 import { hostname } from 'node:os';
@@ -22,9 +21,10 @@ const CONSUMER = `${hostname()}-${process.pid}`;
 let running = false;
 let stopped = false;
 
-function toRow(e: QueuedEvent) {
+export function toRow(e: QueuedEvent) {
   return {
     projectId: e.projectId,
+    eventId: e.eventId ?? null,
     type: e.type,
     name: e.name,
     path: e.path,
@@ -40,6 +40,7 @@ function toRow(e: QueuedEvent) {
     device: e.device,
     browser: e.browser,
     os: e.os,
+    userAgent: e.userAgent ?? null,
     utmSource: e.utmSource,
     utmMedium: e.utmMedium,
     utmCampaign: e.utmCampaign,
@@ -121,13 +122,16 @@ async function touchProjectWatermarks(batch: QueuedEvent[]): Promise<void> {
   }
 }
 
-async function flush(batch: QueuedEvent[]): Promise<void> {
+export async function flush(batch: QueuedEvent[]): Promise<void> {
   if (!batch.length) return;
   const rows = batch.map(toRow);
 
   // Chunked so a burst never builds a single oversized statement.
+  // Conflict target matches the unique index; NULL event_id rows never collide.
   for (let i = 0; i < rows.length; i += 500) {
-    await db.insert(events).values(rows.slice(i, i + 500));
+    await db.insert(events).values(rows.slice(i, i + 500)).onConflictDoNothing({
+      target: [events.projectId, events.eventId, events.timestamp],
+    });
   }
 
   await upsertErrorGroups(batch);

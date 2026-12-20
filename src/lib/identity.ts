@@ -24,24 +24,34 @@ import { env } from '../config.js';
 const SALT_TTL_SEC = 48 * 3600;
 const saltCache = new Map<string, { salt: string; expires: number }>();
 
-function saltKey(day: string): string {
-  return `salt:${day}`;
+function saltKey(day: string, tz = 'UTC'): string {
+  return tz === 'UTC' ? `salt:${day}` : `salt:${tz}:${day}`;
 }
 
-/** UTC day string. Salt rotation is deliberately global, not per project timezone. */
+/** UTC day string. Kept for callers that still rotate on UTC. */
 export function utcDay(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
+/** Calendar day in `tz`, used so cookieless ids rotate at the project's midnight. */
+export function dayInZone(tz: string, now = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  } catch {
+    return utcDay(now);
+  }
+}
+
 /**
- * Fetch (or atomically create) the rotating salt for a UTC day.
+ * Fetch (or atomically create) the rotating salt for a calendar day.
  * `SET NX` makes concurrent instances agree on one value.
  */
-export async function getDailySalt(day = utcDay()): Promise<string> {
-  const cached = saltCache.get(day);
+export async function getDailySalt(day = utcDay(), tz = 'UTC'): Promise<string> {
+  const cacheKey = `${tz}|${day}`;
+  const cached = saltCache.get(cacheKey);
   if (cached && cached.expires > Date.now()) return cached.salt;
 
-  const key = saltKey(day);
+  const key = saltKey(day, tz);
   let salt = await redis.get(key);
   if (!salt) {
     const candidate = randomBytes(32).toString('hex');
@@ -50,10 +60,10 @@ export async function getDailySalt(day = utcDay()): Promise<string> {
     if (!salt) salt = candidate;
   }
 
-  saltCache.set(day, { salt, expires: Date.now() + 60_000 });
-  if (saltCache.size > 8) {
+  saltCache.set(cacheKey, { salt, expires: Date.now() + 60_000 });
+  if (saltCache.size > 16) {
     for (const k of saltCache.keys()) {
-      if (k < day) saltCache.delete(k);
+      if (!k.endsWith(day)) saltCache.delete(k);
     }
   }
   return salt;
@@ -72,6 +82,8 @@ export interface IdentityInput {
   /** Application user id supplied via `pulse('identify', id)`. */
   userId?: string | null;
   identityMode: 'cookieless' | 'persistent';
+  /** Project timezone so the daily salt rotates at local midnight, not UTC. */
+  timezone?: string;
 }
 
 export interface Identity {
@@ -90,11 +102,17 @@ export async function resolveVisitor(input: IdentityInput): Promise<Identity> {
     return { visitorId: 'p' + sha(`${env.IDENTITY_PEPPER}|p|${input.projectId}|${input.durableId}`).slice(0, 31), durable: true };
   }
 
-  const salt = await getDailySalt();
+  const tz = input.timezone || 'UTC';
+  const salt = await getDailySalt(dayInZone(tz), tz);
   return {
     visitorId: 'a' + sha(`${salt}|${env.IDENTITY_PEPPER}|${input.projectId}|${input.ip}|${input.userAgent}`).slice(0, 31),
     durable: false,
   };
+}
+
+/** Open session id, or null when the visitor has been idle past the timeout. */
+export async function peekSession(projectId: string, visitorId: string): Promise<string | null> {
+  return redis.get(`sess:${projectId}:${visitorId}`);
 }
 
 /**

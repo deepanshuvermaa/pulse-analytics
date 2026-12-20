@@ -17,6 +17,16 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const passwordResetTokens = pgTable('password_reset_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  userIdx: index('idx_password_reset_user').on(t.userId),
+}));
+
 export const refreshTokens = pgTable('refresh_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -49,6 +59,8 @@ export const projects = pgTable('projects', {
 
   /** Rotating this revokes old snippets without touching historical data. */
   publicKeyVersion: integer('public_key_version').default(1).notNull(),
+  /** Public id embedded in the tracker snippet. Distinct from the primary key. */
+  snippetId: varchar('snippet_id', { length: 24 }),
 
   /** Slug for a shareable read-only dashboard. Null = not shared. */
   shareSlug: varchar('share_slug', { length: 32 }),
@@ -92,6 +104,8 @@ export const projectMembers = pgTable('project_members', {
 export const events = pgTable('events', {
   id: uuid('id').defaultRandom().notNull(),
   projectId: varchar('project_id', { length: 24 }).notNull(),
+  /** Client id reused across retries. Null for events collected before this column. */
+  eventId: varchar('event_id', { length: 64 }),
 
   /** pageview | custom | click | rage_click | dead_click | js_error | performance
    *  | form_start | form_submit | form_abandon | quick_back | scroll | session_end */
@@ -114,6 +128,7 @@ export const events = pgTable('events', {
   device: varchar('device', { length: 12 }),
   browser: varchar('browser', { length: 40 }),
   os: varchar('os', { length: 40 }),
+  userAgent: varchar('user_agent', { length: 512 }),
 
   utmSource: varchar('utm_source', { length: 120 }),
   utmMedium: varchar('utm_medium', { length: 120 }),
@@ -188,6 +203,7 @@ export const sessions = pgTable('sessions', {
   converted: boolean('converted').default(false).notNull(),
   conversionValue: doublePrecision('conversion_value').default(0).notNull(),
   goalsHit: jsonb('goals_hit').$type<string[]>().default([]).notNull(),
+  isBot: boolean('is_bot').default(false).notNull(),
 }, (t) => ({
   pk: primaryKey({ columns: [t.projectId, t.sessionId] }),
   startedIdx: index('idx_sessions_project_started').on(t.projectId, t.startedAt),

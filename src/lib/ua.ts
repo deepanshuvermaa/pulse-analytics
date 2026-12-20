@@ -9,7 +9,8 @@ import UAParser from 'ua-parser-js';
 
 const BOT_PATTERNS = [
   'bot', 'crawler', 'spider', 'crawling', 'slurp', 'mediapartners',
-  'facebookexternalhit', 'ia_archiver', 'headlesschrome', 'phantomjs',
+  'facebookexternalhit', 'ia_archiver', 'headlesschrome', 'headless', 'phantomjs',
+  'webdriver',
   'python-requests', 'python-urllib', 'curl/', 'wget/', 'go-http-client',
   'java/', 'okhttp', 'apache-httpclient', 'axios/', 'node-fetch', 'got (',
   'postmanruntime', 'insomnia', 'lighthouse', 'pagespeed', 'gtmetrix',

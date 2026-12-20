@@ -30,6 +30,7 @@ export async function runMigrations(sql: Sql): Promise<void> {
       ['backfill-project-defaults', backfillProjectDefaults],
       ['create-lead-tables', createLeadTables],
       ['repair-double-encoded-payloads', repairDoubleEncodedPayloads],
+      ['upgrade-ingest-columns', upgradeIngestColumns],
     ];
 
     for (const [name, run] of phases) {
@@ -98,6 +99,7 @@ async function upgradeLegacyColumns(sql: Sql): Promise<void> {
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS identity_mode VARCHAR(16) DEFAULT 'cookieless' NOT NULL;
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS write_key VARCHAR(64);
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS public_key_version INTEGER DEFAULT 1 NOT NULL;
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS snippet_id VARCHAR(24);
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS share_slug VARCHAR(32);
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS share_password_hash TEXT;
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS retention_days INTEGER DEFAULT 0 NOT NULL;
@@ -140,6 +142,11 @@ async function upgradeLegacyColumns(sql: Sql): Promise<void> {
   `);
 
   await sql.unsafe(`
+    UPDATE projects SET snippet_id = id WHERE snippet_id IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_snippet ON projects(snippet_id);
+  `);
+
+  await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS project_members (
       project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -169,6 +176,8 @@ const EVENTS_DDL = `
   device VARCHAR(12),
   browser VARCHAR(40),
   os VARCHAR(40),
+  user_agent VARCHAR(512),
+  event_id VARCHAR(64),
   utm_source VARCHAR(120),
   utm_medium VARCHAR(120),
   utm_campaign VARCHAR(120),
@@ -366,6 +375,7 @@ async function createAnalyticsTables(sql: Sql): Promise<void> {
       converted BOOLEAN DEFAULT FALSE NOT NULL,
       conversion_value DOUBLE PRECISION DEFAULT 0 NOT NULL,
       goals_hit JSONB DEFAULT '[]'::jsonb NOT NULL,
+      is_bot BOOLEAN DEFAULT FALSE NOT NULL,
       PRIMARY KEY (project_id, session_id)
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_project_started ON sessions(project_id, started_at);
@@ -644,6 +654,37 @@ async function backfillProjectDefaults(sql: Sql): Promise<void> {
  * then unseal the affected days so rollups recompute scroll, duration and vitals.
  * A no-op on every later boot.
  */
+/**
+ * Idempotent column/index upgrades for ingest identity, bot flags and snippet ids.
+ * Safe on every boot. Unique index includes `timestamp` because `events` is
+ * partitioned by month on that column.
+ */
+async function upgradeIngestColumns(sql: Sql): Promise<void> {
+  await sql.unsafe(`
+    ALTER TABLE events ADD COLUMN IF NOT EXISTS event_id VARCHAR(64);
+    ALTER TABLE events ADD COLUMN IF NOT EXISTS user_agent VARCHAR(512);
+    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS is_bot BOOLEAN DEFAULT FALSE NOT NULL;
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS snippet_id VARCHAR(24);
+    UPDATE projects SET snippet_id = id WHERE snippet_id IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_snippet ON projects(snippet_id);
+  `);
+
+  // Unique indexes on a partitioned table must include the partition key.
+  await sql.unsafe(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_events_project_event_ts
+      ON events (project_id, event_id, timestamp);
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id);
+  `);
+}
+
 async function repairDoubleEncodedPayloads(sql: Sql): Promise<void> {
   const fixed = await sql.unsafe(`
     UPDATE events SET payload = (payload #>> '{}')::jsonb

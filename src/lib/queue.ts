@@ -16,6 +16,8 @@ import { env } from '../config.js';
 
 export interface QueuedEvent {
   projectId: string;
+  /** Client-generated id, reused across retries. Null for legacy trackers. */
+  eventId: string | null;
   type: string;
   name: string | null;
   path: string | null;
@@ -31,6 +33,7 @@ export interface QueuedEvent {
   device: string;
   browser: string;
   os: string;
+  userAgent: string | null;
   utmSource: string | null;
   utmMedium: string | null;
   utmCampaign: string | null;
@@ -53,22 +56,45 @@ async function ensureGroup(): Promise<void> {
   groupReady = true;
 }
 
+function xaddArgs(event: QueuedEvent): [string, string, string, string, string, string, string] {
+  return [
+    env.INGEST_STREAM,
+    'MAXLEN',
+    '~',
+    String(env.INGEST_MAXLEN),
+    '*',
+    'd',
+    JSON.stringify(event),
+  ];
+}
+
 /** Enqueue one event. Returns false if Redis rejected it (caller decides fallback). */
 export async function enqueue(event: QueuedEvent): Promise<boolean> {
   try {
     await ensureGroup();
-    await redis.xadd(
-      env.INGEST_STREAM,
-      'MAXLEN',
-      '~',
-      String(env.INGEST_MAXLEN),
-      '*',
-      'd',
-      JSON.stringify(event),
-    );
+    await redis.xadd(...xaddArgs(event));
     return true;
   } catch (e) {
     console.error('[queue] enqueue failed:', e instanceof Error ? e.message : e);
+    return false;
+  }
+}
+
+/**
+ * Enqueue a collector batch atomically. Either every event is on the stream or
+ * none are, so a 503 can tell the tracker to retry the whole batch safely.
+ */
+export async function enqueueBatch(events: QueuedEvent[]): Promise<boolean> {
+  if (!events.length) return true;
+  try {
+    await ensureGroup();
+    const multi = redis.multi();
+    for (const event of events) multi.xadd(...xaddArgs(event));
+    const results = await multi.exec();
+    if (!results) return false;
+    return results.every(([err]) => !err);
+  } catch (e) {
+    console.error('[queue] enqueueBatch failed:', e instanceof Error ? e.message : e);
     return false;
   }
 }

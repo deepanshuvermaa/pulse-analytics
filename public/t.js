@@ -14,6 +14,8 @@
  *   data-track-localhost="true" collect from localhost during development
  *   data-exclude="/admin/*,/preview/*"
  *   data-api="https://analytics.yoursite.com"   custom collector origin (CNAME proxy)
+ *   data-track-query="true"     count query-string changes as pageviews
+ *   data-capture-text="true"    include clicked text (off by default; can leak PII)
  *
  * API:
  *   pulse('event', 'signup_completed', { plan: 'pro' })
@@ -23,6 +25,9 @@
  */
 (function (window, document) {
   'use strict';
+
+  if (window.__pulse_loaded) return;
+  window.__pulse_loaded = true;
 
   var script = document.currentScript;
   if (!script) return;
@@ -34,6 +39,8 @@
   var PERSISTENT = script.getAttribute('data-identity') === 'persistent';
   var AUTOCAPTURE = script.getAttribute('data-autocapture') !== 'false';
   var TRACK_LOCALHOST = script.getAttribute('data-track-localhost') === 'true';
+  var TRACK_QUERY = script.getAttribute('data-track-query') === 'true';
+  var CAPTURE_TEXT = script.getAttribute('data-capture-text') === 'true';
   var EXCLUDES = (script.getAttribute('data-exclude') || '').split(',')
     .map(function (s) { return s.trim(); }).filter(Boolean);
 
@@ -46,6 +53,7 @@
   var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '' || host.indexOf('.local') > -1;
   if (isLocal && !TRACK_LOCALHOST) return;
   if (navigator.doNotTrack === '1' || window.doNotTrack === '1') return;
+  if (navigator.webdriver) return;
 
   function optedOut() {
     try { return localStorage.getItem(OPT_OUT_KEY) === '1'; } catch (e) { return false; }
@@ -63,13 +71,33 @@
 
   // ── State ─────────────────────────────────────────────────
   var userId = null;
-  var currentPath = location.pathname + location.search;
+  var currentPath = pageKey();
   var pageStart = Date.now();
   var maxScroll = 0;
   var lastPath = null;
   var lastPathAt = 0;
+  var pageEnded = false;
   var queue = [];
   var flushTimer = null;
+
+  function pageKey() {
+    return TRACK_QUERY ? (location.pathname + location.search) : location.pathname;
+  }
+
+  function newEventId() {
+    var bytes = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (var i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+    var hex = '';
+    for (var j = 0; j < bytes.length; j++) hex += (bytes[j] + 256).toString(16).slice(1);
+    return hex;
+  }
+
+  function redact(text) {
+    return String(text || '')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+      .replace(/\d/g, '#');
+  }
 
   function durableId() {
     if (!PERSISTENT) return null;
@@ -92,6 +120,7 @@
       p: PROJECT_ID,
       d: durableId(),
       uid: userId,
+      w: !!navigator.webdriver,
       b: batch
     });
   }
@@ -155,6 +184,7 @@
       u: path,
       r: document.referrer || null,
       ts: new Date().toISOString(),
+      eid: newEventId(),
       props: props || null
     });
 
@@ -179,10 +209,10 @@
 
   function pageview() {
     var now = Date.now();
-    var path = location.pathname + location.search;
+    var path = pageKey();
 
     // Quick-back / pogosticking: they went somewhere, came straight back.
-    // The strongest single signal that the page they left had failed them.
+    // lastPath is the page before the one we just left, captured before overwrite.
     if (lastPath && lastPath === path && now - lastPathAt < 10000) {
       track('quick_back', { from: currentPath, seconds: Math.round((now - lastPathAt) / 1000) });
     }
@@ -190,11 +220,17 @@
     pageStart = now;
     maxScroll = 0;
     currentPath = path;
+    pageEnded = false;
     track('pageview', utmParams());
   }
 
-  function endPage(useBeacon) {
-    if (formState.started && !formState.submitted) reportFormAbandon();
+  function endPage(useBeacon, abandoning) {
+    if (pageEnded) {
+      flush(useBeacon !== false);
+      return;
+    }
+    pageEnded = true;
+    if (abandoning && formState.started && !formState.submitted) reportFormAbandon();
 
     track('session_end', {
       duration: Math.round((Date.now() - pageStart) / 1000),
@@ -205,14 +241,16 @@
   }
 
   function onRouteChange() {
-    var path = location.pathname + location.search;
+    var path = pageKey();
     if (path === currentPath) return;
 
-    endPage(false);
-    lastPath = currentPath;
+    var leaving = currentPath;
+    endPage(false, false);
     lastPathAt = Date.now();
     resetFormState();
     pageview();
+    // Keep the page we left so the next hop can detect a quick return to it.
+    lastPath = leaving;
   }
 
   // ── Scroll depth ──────────────────────────────────────────
@@ -235,8 +273,10 @@
 
   function describe(el) {
     var out = { tag: el.tagName };
-    var text = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
-    if (text) out.text = text;
+    if (CAPTURE_TEXT) {
+      var text = redact((el.textContent || '').trim().replace(/\s+/g, ' ')).slice(0, 60);
+      if (text) out.text = text;
+    }
     if (el.id) out.id = el.id;
     if (el.getAttribute('href')) out.href = el.getAttribute('href').slice(0, 300);
     if (el.dataset && el.dataset.track) out.label = el.dataset.track;
@@ -291,6 +331,8 @@
         props.dy = Math.round(((event.clientY || 0) + window.scrollY) || 0);
         props.vw = docEl.clientWidth || window.innerWidth;
         props.vh = docEl.clientHeight || window.innerHeight;
+        props.dw = Math.max(docEl.scrollWidth || 0, document.body ? document.body.scrollWidth : 0, props.vw);
+        props.dh = Math.max(docEl.scrollHeight || 0, document.body ? document.body.scrollHeight : 0, props.vh);
         track('click', props);
       }
     } else {
@@ -309,6 +351,11 @@
       return Math.abs(c.x - first.x) < 30 && Math.abs(c.y - first.y) < 30;
     });
     if (!clustered) return;
+    try {
+      if (window.getSelection && String(window.getSelection()) !== '') return;
+    } catch (e) { /* ignore */ }
+    var rageTarget = event.target;
+    if (rageTarget && rageTarget.closest && !rageTarget.closest(INTERACTIVE)) return;
 
     track('rage_click', {
       x: first.x, y: first.y,
@@ -323,7 +370,21 @@
    * reaction — no DOM change, no navigation, no network call. That is a user
    * expecting something to be clickable when it is not.
    */
+  function looksClickable(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = (el.tagName || '').toLowerCase();
+    if (tag === 'a' || tag === 'button') return true;
+    var role = el.getAttribute && el.getAttribute('role');
+    if (role === 'button' || role === 'link') return true;
+    try {
+      var cursor = window.getComputedStyle ? window.getComputedStyle(el).cursor : '';
+      if (cursor === 'pointer') return true;
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
   function detectDeadClick(event, target) {
+    if (!looksClickable(target) && !(target.closest && looksClickable(target.closest('a,button,[role="button"]')))) return;
     var pathBefore = location.pathname + location.search;
     var mutated = false;
 
@@ -341,7 +402,7 @@
         x: event.clientX,
         y: event.clientY,
         selector: selectorFor(target),
-        text: (target.textContent || '').trim().slice(0, 60)
+        text: CAPTURE_TEXT ? redact((target.textContent || '').trim()).slice(0, 60) : undefined
       });
     }, 1000);
   }
@@ -510,13 +571,24 @@
   // Drain anything the page queued via the async stub before this file loaded.
   var pending = (window.pulse && window.pulse.q) || [];
   window.pulse = pulse;
-  for (var i = 0; i < pending.length; i++) pulse.apply(null, pending[i]);
+  var pendingHadPageview = false;
+  for (var i = 0; i < pending.length; i++) {
+    if (pending[i] && pending[i][0] === 'pageview') pendingHadPageview = true;
+    pulse.apply(null, pending[i]);
+  }
+
+  function onVisibility() {
+    // Hidden only flushes; session_end waits for pagehide so a tab switch is not a new session.
+    if (document.visibilityState === 'hidden') { reportVitals(); flush(true); }
+  }
+  function onHide() { reportVitals(); endPage(true, true); }
+  function onHash() { if (TRACK_QUERY) onRouteChange(); }
 
   // ── Wiring ────────────────────────────────────────────────
 
   collectVitals();
   flushRetries();
-  pageview();
+  if (!pendingHadPageview) pageview();
 
   window.addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('click', onClick, true);
@@ -524,18 +596,36 @@
   document.addEventListener('submit', onSubmit, true);
   window.addEventListener('error', onError);
   window.addEventListener('unhandledrejection', onRejection);
-
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden') { reportVitals(); endPage(true); }
-  });
+  document.addEventListener('visibilitychange', onVisibility);
   // pagehide is the reliable unload signal on iOS Safari, where beforeunload never fires.
-  window.addEventListener('pagehide', function () { reportVitals(); endPage(true); });
+  window.addEventListener('pagehide', onHide);
 
-  // SPA route changes.
+  // SPA route changes. Query-string and hash changes are ignored unless opted in.
   var pushState = history.pushState;
   history.pushState = function () { pushState.apply(this, arguments); onRouteChange(); };
   var replaceState = history.replaceState;
-  history.replaceState = function () { replaceState.apply(this, arguments); onRouteChange(); };
+  history.replaceState = function () {
+    replaceState.apply(this, arguments);
+    if (pageKey() !== currentPath) onRouteChange();
+  };
   window.addEventListener('popstate', onRouteChange);
-  window.addEventListener('hashchange', onRouteChange);
+  window.addEventListener('hashchange', onHash);
+
+  // Lets tests (and a rare remount) drop listeners instead of stacking a second tracker.
+  window.__pulse_teardown = function () {
+    window.removeEventListener('scroll', onScroll);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('focusin', onFocusIn, true);
+    document.removeEventListener('submit', onSubmit, true);
+    window.removeEventListener('error', onError);
+    window.removeEventListener('unhandledrejection', onRejection);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pagehide', onHide);
+    window.removeEventListener('popstate', onRouteChange);
+    window.removeEventListener('hashchange', onHash);
+    history.pushState = pushState;
+    history.replaceState = replaceState;
+    window.__pulse_loaded = false;
+    window.__pulse_teardown = null;
+  };
 })(window, document);

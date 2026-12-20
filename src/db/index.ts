@@ -19,16 +19,19 @@ export const sql = postgres(env.DATABASE_URL, {
   idle_timeout: 30,
   connect_timeout: 15,
   onnotice: () => {},
+  // Every pooled connection must agree on UTC. SET TIME ZONE on one connection
+  // left the others in the server's local zone, which shifted daily buckets.
+  connection: { TimeZone: 'UTC' },
 });
 
 export const db = drizzle(sql, { schema });
 
 export async function initDB(): Promise<void> {
-  await sql`SET TIME ZONE 'UTC'`;
   await runMigrations(sql);
 
-  if (env.ADMIN_EMAIL) {
-    await sql`UPDATE users SET role = 'admin' WHERE email = ${env.ADMIN_EMAIL}`;
+  const admins = [...new Set([env.ADMIN_EMAIL, ...env.ADMIN_EMAILS].map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  for (const email of admins) {
+    await sql`UPDATE users SET role = 'admin' WHERE lower(email) = ${email}`;
   }
 
   console.log('✓ Database schema ready');

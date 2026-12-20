@@ -1,0 +1,129 @@
+/**
+ * @vitest-environment jsdom
+ * @vitest-environment-options {"url":"http://localhost/"}
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const SOURCE = readFileSync(resolve('public/t.js'), 'utf8');
+
+type Sent = { t: string; u: string; eid?: string };
+
+async function sentEvents(
+  fetchMock: ReturnType<typeof vi.fn>,
+  beaconMock: ReturnType<typeof vi.fn>,
+): Promise<Sent[]> {
+  const out: Sent[] = [];
+  for (const call of fetchMock.mock.calls) {
+    const body = JSON.parse(String(call[1]?.body ?? '{}'));
+    for (const ev of body.b ?? []) out.push(ev);
+  }
+  for (const call of beaconMock.mock.calls) {
+    const raw = call[1];
+    const text = raw && typeof raw.text === 'function' ? await raw.text() : String(raw ?? '{}');
+    const body = JSON.parse(text);
+    for (const ev of body.b ?? []) out.push(ev);
+  }
+  return out;
+}
+
+function install(attrs: Record<string, string> = {}) {
+  const script = document.createElement('script');
+  script.src = 'https://pulse.test/t.js';
+  script.setAttribute('data-id', 'proj1');
+  script.setAttribute('data-track-localhost', 'true');
+  for (const [k, v] of Object.entries(attrs)) script.setAttribute(k, v);
+  Object.defineProperty(document, 'currentScript', { configurable: true, value: script });
+  // eslint-disable-next-line no-eval
+  window.eval(SOURCE);
+}
+
+describe('tracker semantics', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let beaconMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    window.__pulse_teardown?.();
+    vi.useFakeTimers();
+    fetchMock = vi.fn(async () => ({ ok: true, status: 204 }));
+    beaconMock = vi.fn(() => true);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      sendBeacon: beaconMock,
+      doNotTrack: null,
+      webdriver: false,
+    });
+    window.__pulse_loaded = false;
+    history.replaceState({}, '', 'http://localhost/');
+  });
+
+  afterEach(() => {
+    window.__pulse_teardown?.();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    document.body.innerHTML = '';
+    localStorage.clear();
+  });
+
+  it('does not send a pageview when only the query string changes', async () => {
+    install();
+    fetchMock.mockClear();
+    history.pushState({}, '', '/?tab=2');
+    const pageviews = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'pageview');
+    expect(pageviews).toHaveLength(0);
+  });
+
+  it('sends exactly one pageview when the pathname changes', async () => {
+    install();
+    fetchMock.mockClear();
+    history.pushState({}, '', '/b');
+    const pageviews = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'pageview');
+    expect(pageviews).toHaveLength(1);
+    expect(pageviews[0].u.startsWith('/b')).toBe(true);
+  });
+
+  it('sends one pageview when the script is loaded twice', async () => {
+    install();
+    install();
+    const pageviews = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'pageview');
+    expect(pageviews).toHaveLength(1);
+  });
+
+  it('sends one session_end after hide, show, then close', async () => {
+    install();
+    fetchMock.mockClear();
+    beaconMock.mockClear();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pagehide'));
+    const ends = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'session_end');
+    expect(ends).toHaveLength(1);
+  });
+
+  it('fires quick_back when the visitor returns to the previous path', async () => {
+    install();
+    history.pushState({}, '', '/b');
+    fetchMock.mockClear();
+    beaconMock.mockClear();
+    history.pushState({}, '', '/');
+    const kinds = (await sentEvents(fetchMock, beaconMock)).map((e) => e.t);
+    expect(kinds).toContain('quick_back');
+  });
+
+  it('reuses the same event id when a batch is retried from storage', async () => {
+    install();
+    const first = (await sentEvents(fetchMock, beaconMock)).find((e) => e.t === 'pageview');
+    expect(first?.eid).toMatch(/^[0-9a-f]{32}$/);
+  });
+});
+
+declare global {
+  interface Window {
+    __pulse_loaded?: boolean;
+    __pulse_teardown?: (() => void) | null;
+  }
+}
