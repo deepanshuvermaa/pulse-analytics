@@ -15,6 +15,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { acquireLock, releaseLock } from '../lib/redis.js';
 import { addDays, todayIn, normalizeTimezone } from '../lib/time.js';
 import { invalidateProject } from '../lib/cache.js';
+import { REPLAY_RETENTION_DAYS } from '../lib/replay.js';
 import { env } from '../config.js';
 
 /** A session is a bounce if it had one pageview, no interaction and < 10s. */
@@ -532,6 +533,7 @@ async function applyRetention(project: ProjectRow): Promise<void> {
   await db.execute(sql`DELETE FROM daily_stats WHERE project_id = ${project.id} AND day < ${cutoff}::date`);
   await db.execute(sql`DELETE FROM daily_pages WHERE project_id = ${project.id} AND day < ${cutoff}::date`);
   await db.execute(sql`DELETE FROM page_transitions WHERE project_id = ${project.id} AND day < ${cutoff}::date`);
+  await db.execute(sql`DELETE FROM replay_chunks WHERE project_id = ${project.id} AND started_at < ${cutoff}::date`);
 }
 
 const FRESH_MS = 20_000;
@@ -622,6 +624,13 @@ export async function runRollupPass(maxDaysPerProject = 40): Promise<void> {
     } catch (e) {
       console.error(`[rollup] project ${project.id} failed:`, e instanceof Error ? e.message : e);
     }
+  }
+
+  // Recordings are the bulkiest rows we keep; cap them regardless of project retention.
+  try {
+    await db.execute(sql`DELETE FROM replay_chunks WHERE created_at < NOW() - make_interval(days => ${REPLAY_RETENTION_DAYS})`);
+  } catch (e) {
+    console.error('[rollup] replay cleanup failed:', e instanceof Error ? e.message : e);
   }
 }
 

@@ -28,6 +28,7 @@ import { formsOverview, formFieldReport } from '../lib/form-fields.js';
 import { attribution, ATTRIBUTION_DIMENSIONS, type AttributionDimension } from '../lib/attribution.js';
 import { eventProperties, eventPropertyBreakdown, PROP_KEY } from '../lib/event-props.js';
 import { trendQuerySchema, runTrend } from '../lib/trends.js';
+import { loadReplay } from '../lib/replay.js';
 import { listSessions, sessionTimeline, SESSION_FLAGS, type SessionFlag } from '../lib/sessions-explorer.js';
 
 const analytics = new Hono<AppEnv>();
@@ -412,6 +413,17 @@ analytics.get('/:projectId/sessions/:sessionId', async (c) => {
   const data = await sessionTimeline(project.id, sessionId, project.identityMode);
   if (!data) return c.json({ error: 'Not found' }, 404);
   return c.json(data);
+});
+
+/** The rrweb recording of one session, for the replay player. */
+analytics.get('/:projectId/sessions/:sessionId/replay', async (c) => {
+  const project = c.get('project');
+  const sessionId = c.req.param('sessionId') ?? '';
+  if (!sessionId || sessionId.length > 40) return c.json({ error: 'Not found' }, 404);
+  const events = await loadReplay(project.id, sessionId);
+  if (!events.length) return c.json({ error: 'No recording for this session' }, 404);
+  c.header('Cache-Control', 'private, max-age=60');
+  return c.json({ events });
 });
 
 /** How far down one page visitors get, in 5% bands, with the average fold. */

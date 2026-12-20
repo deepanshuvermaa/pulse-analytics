@@ -63,15 +63,22 @@ app.use('/api/*', async (c, next) => {
 });
 
 // Tracker script — cached hard, served to any origin.
-// s.js is the survey widget, loaded by t.js only on sites with data-surveys="true".
-for (const file of ['/t.js', '/s.js']) {
+// s.js (surveys) and r.js (session replay) load only when the site opts in;
+// r.js then pulls rrweb's recorder, served from the exact pinned package.
+const SCRIPTS: Record<string, string> = {
+  '/t.js': './public/t.js',
+  '/s.js': './public/s.js',
+  '/r.js': './public/r.js',
+  '/replay-recorder.js': './node_modules/@rrweb/record/umd/record.min.js',
+};
+for (const [file, path] of Object.entries(SCRIPTS)) {
   app.use(file, cors({ origin: '*' }));
   app.get(file, async (c, next) => {
     c.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
     c.header('Content-Type', 'application/javascript; charset=utf-8');
     return next();
   });
-  app.get(file, serveStatic({ path: `./public${file}` }));
+  app.get(file, serveStatic({ path }));
 }
 app.get('/pulsehero.mp4', serveStatic({ path: './public/pulsehero.mp4' }));
 

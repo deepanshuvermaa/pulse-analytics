@@ -173,6 +173,11 @@ function Snippet({ snippet, asyncSnippet, project, serverExample }: {
             Running surveys? Add <code>data-surveys="true"</code> to the script tag. The survey widget (about 4&nbsp;KB)
             then loads separately, so sites without surveys never download it.
           </p>
+          <p className="text-forest-muted">
+            Session replay: add <code>data-replay="10"</code> to record 10% of visits (any percent up to 100). Typed input is
+            always masked; mark sensitive areas with <code>data-pulse-block</code> (not recorded) or <code>data-pulse-mask</code> (text
+            hidden), or add <code>data-replay-mask="all"</code> to hide all text. Recordings are kept for 30 days.
+          </p>
         </div>
 
         <CopyBox

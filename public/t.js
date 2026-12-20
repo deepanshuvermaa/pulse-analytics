@@ -20,6 +20,8 @@
  *   data-downloads="false"      stop recording file downloads
  *   data-search-params="q,s"    query params that hold a site-search term (default q,s,search,query,keyword)
  *   data-surveys="true"         load the survey widget (s.js) and show surveys set up in the dashboard
+ *   data-replay="10"            record session replays for this percent of tabs (r.js; inputs always masked)
+ *   data-replay-mask="all"      with data-replay, also mask all page text in recordings
  *
  * API:
  *   pulse('event', 'signup_completed', { plan: 'pro' })
@@ -45,6 +47,8 @@
   var SCRIPT_ORIGIN = script.src.replace(/\/t\.js.*$/, '');
   var API = (script.getAttribute('data-api') || SCRIPT_ORIGIN) + '/api/collect';
   var SURVEYS = script.getAttribute('data-surveys') === 'true';
+  var replayAttr = script.getAttribute('data-replay');
+  var REPLAY_RATE = replayAttr === 'true' ? 100 : Math.min(100, Math.max(0, Number(replayAttr) || 0));
   var PERSISTENT = script.getAttribute('data-identity') === 'persistent';
   var AUTOCAPTURE = script.getAttribute('data-autocapture') !== 'false';
   var TRACK_LOCALHOST = script.getAttribute('data-track-localhost') === 'true';
@@ -62,6 +66,7 @@
   var OPT_OUT_KEY = '_pulse_opt_out';
   var DURABLE_KEY = '_pulse_did';
   var TAB_KEY = '_pulse_tab';
+  var REPLAY_KEY = '_pulse_rp';
   var RETRY_KEY = '_pulse_retry';
 
   // ── Guards ────────────────────────────────────────────────
@@ -860,6 +865,35 @@
     widget.src = SCRIPT_ORIGIN + '/s.js';
     widget.async = true;
     (document.head || document.documentElement).appendChild(widget);
+  }
+
+  // Session replay: sampled once per tab, so a recording is never cut off by a reload.
+  function replaySampled() {
+    if (!REPLAY_RATE) return false;
+    try {
+      var decided = sessionStorage.getItem(REPLAY_KEY);
+      if (decided === null) {
+        decided = Math.random() * 100 < REPLAY_RATE ? '1' : '0';
+        sessionStorage.setItem(REPLAY_KEY, decided);
+      }
+      return decided === '1';
+    } catch (e) { return false; }
+  }
+
+  if (replaySampled() && !optedOut()) {
+    window.__pulse_replay_config = {
+      api: API,
+      origin: SCRIPT_ORIGIN,
+      id: PROJECT_ID,
+      maskText: script.getAttribute('data-replay-mask') === 'all',
+      identity: function () { return { d: durableId(), uid: userId }; },
+      optedOut: optedOut,
+      excluded: function () { return excluded(location.pathname); }
+    };
+    var recorder = document.createElement('script');
+    recorder.src = SCRIPT_ORIGIN + '/r.js';
+    recorder.async = true;
+    (document.head || document.documentElement).appendChild(recorder);
   }
 
   window.addEventListener('scroll', onScroll, { passive: true });

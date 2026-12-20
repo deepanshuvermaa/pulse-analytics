@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.11.0",
+    "@rrweb/record": "2.3.1",
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.31.0",
@@ -28,6 +29,15 @@
     "postgres": "^3.4.4",
     "ua-parser-js": "^1.0.38",
     "zod": "^3.23.0"
+  },
+  "overrides": {
+    "rrweb": "2.3.1",
+    "rrdom": "2.3.1",
+    "rrweb-snapshot": "2.3.1",
+    "@rrweb/types": "2.3.1",
+    "@rrweb/utils": "2.3.1",
+    "@rrweb/replay": "2.3.1",
+    "@rrweb/packer": "2.3.1"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -45,6 +55,7 @@
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.23.0",
     "recharts": "^2.12.0",
+    "rrweb-player": "2.3.1",
     "tailwindcss": "^3.4.1",
     "tsx": "^4.15.0",
     "typescript": "^5.5.0",

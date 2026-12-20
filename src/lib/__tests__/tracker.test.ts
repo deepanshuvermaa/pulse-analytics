@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 
 const SOURCE = readFileSync(resolve('public/t.js'), 'utf8');
 const WIDGET = readFileSync(resolve('public/s.js'), 'utf8');
+const RECORDER = readFileSync(resolve('public/r.js'), 'utf8');
 
 type Sent = { t: string; u: string; eid?: string; props?: Record<string, any> | null };
 
@@ -61,6 +62,7 @@ describe('tracker semantics', () => {
   });
 
   afterEach(() => {
+    window.__pulse_replay_teardown?.();
     window.__pulse_surveys_teardown?.();
     window.__pulse_teardown?.();
     vi.unstubAllGlobals();
@@ -286,6 +288,35 @@ describe('tracker semantics', () => {
     expect(document.querySelector('script[src="https://pulse.test/s.js"]')).toBeNull();
   });
 
+  it('records a sampled tab with inputs masked and posts batches to the replay endpoint', () => {
+    let options: Record<string, any> = {};
+    const rrweb = window as unknown as { rrwebRecord?: unknown };
+    rrweb.rrwebRecord = { record: Object.assign((o: Record<string, any>) => { options = o; return () => {}; }, { takeFullSnapshot: vi.fn() }) };
+    try {
+      install({ 'data-replay': '100' });
+      expect(document.querySelector('script[src="https://pulse.test/r.js"]')).not.toBeNull();
+      window.eval(RECORDER);
+      const loader = document.querySelector<HTMLScriptElement>('script[src="https://pulse.test/replay-recorder.js"]')!;
+      loader.onload!(new Event('load'));
+      expect(options).toMatchObject({ maskAllInputs: true, blockSelector: '[data-pulse-block]', maskTextSelector: '[data-pulse-mask]', recordCanvas: false });
+
+      options.emit({ type: 4, timestamp: 1, data: { href: 'http://localhost/' } });
+      options.emit({ type: 2, timestamp: 2, data: {} }); // a full snapshot flushes at once
+      const calls = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/api/collect/replay'));
+      expect(calls).toHaveLength(1);
+      const body = JSON.parse(String(calls[0][1].body));
+      expect(body).toMatchObject({ p: 'proj1', seq: 0 });
+      expect(body.e.map((e: { type: number }) => e.type)).toEqual([4, 2]);
+    } finally {
+      delete rrweb.rrwebRecord;
+    }
+  });
+
+  it('does not load the replay recorder when replay is off', () => {
+    install({ 'data-replay': '0' });
+    expect(document.querySelector('script[src="https://pulse.test/r.js"]')).toBeNull();
+  });
+
   it('flags a 404 from the navigation response status', async () => {
     const original = performance.getEntriesByType;
     performance.getEntriesByType = ((type: string) =>
@@ -306,5 +337,6 @@ declare global {
     __pulse_loaded?: boolean;
     __pulse_teardown?: (() => void) | null;
     __pulse_surveys_teardown?: (() => void) | null;
+    __pulse_replay_teardown?: (() => void) | null;
   }
 }

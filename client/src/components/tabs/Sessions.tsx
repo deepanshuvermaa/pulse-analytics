@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Eye, MousePointerClick, Flame, Ghost, AlertTriangle, FileText, LogOut, ExternalLink, Download, Search,
-  FileX, Gauge, Target, Undo2, Sparkles, UserCheck, ListTree, X,
+  FileX, Gauge, Target, Undo2, Sparkles, UserCheck, ListTree, X, PlayCircle, MessageSquareText, FlaskConical,
 } from 'lucide-react';
 import { api } from '../../api';
 import { useAsync } from '../../lib/useReport';
 import { countryName, formatDuration, formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, EmptyState, ErrorNote, Spinner, Pill } from '../ui';
+
+const ReplayPlayer = lazy(() => import('../ReplayPlayer'));
 
 interface SessionRow {
   sessionId: string; visitorId: string; userId: string | null; startedAt: string; durationSec: number;
@@ -15,6 +17,7 @@ interface SessionRow {
   country: string | null; device: string | null; browser: string | null; os: string | null;
   bounced: boolean; newVisitor: boolean; converted: boolean; conversionValue: number;
   rageClicks: number; deadClicks: number; errors: number; quickBacks: number; formAbandons: number; maxScroll: number;
+  hasReplay: boolean;
 }
 interface TimelineEvent { type: string; name: string | null; path: string | null; at: string; offsetSec: number; props: Record<string, any> | null }
 interface Timeline {
@@ -32,6 +35,7 @@ const FLAGS = [
   { key: 'form_abandon', label: 'Abandoned a form' },
   { key: 'converted', label: 'Converted' },
   { key: 'bounced', label: 'Bounced' },
+  { key: 'replay', label: 'With a replay' },
 ];
 
 /** Drill from an aggregate into the sessions behind it, keeping the date range and filters. */
@@ -123,6 +127,7 @@ export default function Sessions({ projectId, state }: { projectId: string; stat
                       <span className="text-forest-muted">{s.source ?? 'Direct'}</span>
                       <span className="text-forest-muted">{s.country ? countryName(s.country) : 'Unknown'} · {s.device} · {s.browser}</span>
                       <span className="flex gap-1 ml-auto">
+                        {s.hasReplay && <Pill>replay</Pill>}
                         {s.converted && <Pill tone="good">converted</Pill>}
                         {s.rageClicks > 0 && <Pill tone="bad">{s.rageClicks} rage</Pill>}
                         {s.errors > 0 && <Pill tone="bad">{s.errors} error{s.errors === 1 ? '' : 's'}</Pill>}
@@ -158,6 +163,7 @@ function SessionDetail({ projectId, sessionId, onClose, onOpen }: {
   projectId: string; sessionId: string; onClose: () => void; onOpen: (id: string) => void;
 }) {
   const detail = useAsync<Timeline>(() => api.sessionTimeline(projectId, sessionId), [projectId, sessionId]);
+  const [watching, setWatching] = useState(false);
   const close = (
     <button type="button" onClick={onClose} aria-label="Close session" className="text-forest-muted hover:text-forest">
       <X className="w-4 h-4" />
@@ -171,6 +177,14 @@ function SessionDetail({ projectId, sessionId, onClose, onOpen }: {
   return (
     <div className="space-y-4 xl:sticky xl:top-4 self-start">
       <Panel title={`Session · ${time(s.startedAt)}`} action={close}>
+        {s.hasReplay && (
+          <div className="px-5 pt-4">
+            <button type="button" onClick={() => setWatching(true)}
+              className="w-full inline-flex items-center justify-center gap-2 bg-forest text-white text-sm font-medium px-4 py-2 rounded-full">
+              <PlayCircle className="w-4 h-4" /> Watch replay
+            </button>
+          </div>
+        )}
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2 px-5 py-4 text-xs">
           <Fact label="Duration" value={formatDuration(s.durationSec)} />
           <Fact label="Pages" value={formatNumber(s.pageviews)} />
@@ -189,6 +203,12 @@ function SessionDetail({ projectId, sessionId, onClose, onOpen }: {
         </ol>
         {truncated && <p className="px-5 pb-3 text-[11px] text-forest-muted">Showing the first 2,000 events.</p>}
       </Panel>
+
+      {watching && (
+        <Suspense fallback={null}>
+          <ReplayPlayer projectId={projectId} sessionId={sessionId} onClose={() => setWatching(false)} />
+        </Suspense>
+      )}
 
       {otherSessions && otherSessions.length > 0 && (
         <Panel title="Other visits by this visitor">
@@ -235,6 +255,8 @@ const ICONS: Record<string, { icon: any; tone: string }> = {
   quick_back: { icon: Undo2, tone: 'text-amber-600' },
   custom: { icon: Sparkles, tone: 'text-purple-600' },
   identify: { icon: UserCheck, tone: 'text-forest-muted' },
+  survey: { icon: MessageSquareText, tone: 'text-blue-600' },
+  exposure: { icon: FlaskConical, tone: 'text-purple-600' },
 };
 
 /** One readable line per event type; falls back to the raw properties. */

@@ -15,11 +15,14 @@ const n = (v: unknown) => Number(v ?? 0) || 0;
 const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? new Date(String(v)).toISOString() : null);
 
-export const SESSION_FLAGS = ['frustrated', 'rage', 'error', 'converted', 'bounced', 'form_abandon'] as const;
+export const SESSION_FLAGS = ['frustrated', 'rage', 'error', 'converted', 'bounced', 'form_abandon', 'replay'] as const;
 export type SessionFlag = typeof SESSION_FLAGS[number];
+
+const HAS_REPLAY = sql`EXISTS (SELECT 1 FROM replay_chunks rc WHERE rc.project_id = s.project_id AND rc.session_id = s.session_id)`;
 
 function flagCondition(flag: SessionFlag | undefined): SQL {
   switch (flag) {
+    case 'replay': return HAS_REPLAY;
     case 'frustrated': return sql`(s.rage_clicks > 0 OR s.dead_clicks > 0 OR s.error_count > 0 OR s.quick_backs > 0 OR s.form_abandons > 0)`;
     case 'rage': return sql`s.rage_clicks > 0`;
     case 'error': return sql`s.error_count > 0`;
@@ -49,7 +52,7 @@ export async function listSessions(
            s.pageview_count, s.event_count, s.entry_path, s.exit_path, s.source, s.channel,
            s.country, s.device, s.browser, s.os, s.is_bounce, s.is_new_visitor, s.converted,
            s.conversion_value, s.rage_clicks, s.dead_clicks, s.error_count, s.quick_backs,
-           s.form_abandons, s.max_scroll_depth
+           s.form_abandons, s.max_scroll_depth, ${HAS_REPLAY} AS has_replay
     FROM sessions s
     WHERE s.project_id = ${projectId}
       AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
@@ -95,6 +98,7 @@ function sessionRow(r: Row) {
     quickBacks: n(r.quick_backs),
     formAbandons: n(r.form_abandons),
     maxScroll: n(r.max_scroll_depth),
+    hasReplay: r.has_replay === true,
   };
 }
 
@@ -112,7 +116,7 @@ export function cleanPayload(payload: unknown): Record<string, unknown> | null {
 
 export async function sessionTimeline(projectId: string, sessionId: string, identityMode: string) {
   const [session] = await rows(sql`
-    SELECT s.* FROM sessions s
+    SELECT s.*, ${HAS_REPLAY} AS has_replay FROM sessions s
     WHERE s.project_id = ${projectId} AND s.session_id = ${sessionId} AND s.is_bot = FALSE
   `);
   if (!session) return null;

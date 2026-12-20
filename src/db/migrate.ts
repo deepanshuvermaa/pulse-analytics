@@ -772,5 +772,21 @@ async function createFeatureTables(sql: Sql): Promise<void> {
       updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_dashboards_project ON dashboards(project_id);
+
+    -- Session replay: gzipped batches of rrweb events, written by /api/collect/replay.
+    CREATE TABLE IF NOT EXISTS replay_chunks (
+      id BIGSERIAL PRIMARY KEY,
+      project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      session_id VARCHAR(40) NOT NULL,
+      seq INTEGER NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL,
+      ended_at TIMESTAMPTZ NOT NULL,
+      event_count INTEGER NOT NULL,
+      bytes INTEGER NOT NULL,
+      data BYTEA NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_replay_chunks_session ON replay_chunks(project_id, session_id);
+    CREATE INDEX IF NOT EXISTS idx_replay_chunks_created ON replay_chunks(created_at);
   `);
 }

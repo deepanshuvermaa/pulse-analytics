@@ -1,9 +1,11 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { projects, surveys } from '../db/schema.js';
 import { and, eq, or } from 'drizzle-orm';
 import { sanitizeSurveyEvent } from '../lib/surveys.js';
+import { replayChunkSchema, hasFullSnapshot, storeReplayChunk, MAX_CHUNK_BYTES, MAX_SESSION_BYTES } from '../lib/replay.js';
 import { redis, touchLive, rateLimit } from '../lib/redis.js';
 import { enqueue, enqueueBatch, type QueuedEvent } from '../lib/queue.js';
 import { resolveVisitor, resolveSession, peekSession, clientIp } from '../lib/identity.js';
@@ -164,7 +166,7 @@ async function readBody(c: { req: { json(): Promise<unknown>; text(): Promise<st
 // POST /api/collect — browser tracker
 // ─────────────────────────────────────────────────────────────
 
-collect.post('/', async (c) => {
+collect.post('/', bodyLimit({ maxSize: 512 * 1024, onError: (c) => c.body(null, 413) }), async (c) => {
   const raw = await readBody(c);
   const parsed = payloadSchema.safeParse(raw);
   if (!parsed.success) return c.body(null, 204); // never surface schema detail to the page
@@ -342,6 +344,63 @@ collect.get('/surveys', async (c) => {
 });
 
 // ─────────────────────────────────────────────────────────────
+// POST /api/collect/replay — session replay batches from r.js
+//
+// The browser never knows its session id, so a batch is matched to the open
+// session exactly as events are: same visitor resolution, then the session
+// Redis holds for that visitor. No open session means nothing to attach to.
+// Answers { snapshot: true } when the recorder must send a full snapshot
+// first, and { stop: true } once the session has used its byte budget.
+// ─────────────────────────────────────────────────────────────
+
+const REPLAY_STATE_TTL = 6 * 3600;
+
+collect.post('/replay', bodyLimit({ maxSize: MAX_CHUNK_BYTES, onError: (c) => c.json({ stop: true }, 413) }), async (c) => {
+  const length = Number(c.req.header('content-length') || 0);
+  if (length > MAX_CHUNK_BYTES) return c.json({ stop: true }, 413);
+  let raw: unknown;
+  try {
+    const text = await c.req.text();
+    if (text.length > MAX_CHUNK_BYTES) return c.json({ stop: true }, 413);
+    raw = JSON.parse(text);
+  } catch {
+    return c.body(null, 204);
+  }
+  const parsed = replayChunkSchema.safeParse(raw);
+  if (!parsed.success) return c.body(null, 204);
+  const body = parsed.data;
+
+  const userAgent = c.req.header('user-agent') || '';
+  if (parseAgent(userAgent).isBot) return c.body(null, 204);
+  const ip = clientIp({ get: (n: string) => c.req.header(n) });
+
+  try {
+    const project = await loadProject(body.p);
+    if (!project || !project.isActive || project.excludedIps.includes(ip)) return c.body(null, 204);
+    const identity = await resolveVisitor({
+      projectId: project.id, ip, userAgent,
+      durableId: body.d ?? null, userId: body.uid ?? null,
+      identityMode: project.identityMode, timezone: project.timezone,
+    });
+    if (!(await rateLimit(`rlr:${project.id}:${identity.visitorId}`, 120, 60))) return c.body(null, 429);
+    const sessionId = await peekSession(project.id, identity.visitorId);
+    if (!sessionId) return c.json({ stop: true });
+
+    const stateKey = `rp:${project.id}:${sessionId}`;
+    const used = Number(await redis.get(stateKey) ?? -1);
+    if (used < 0 && !hasFullSnapshot(body.e)) return c.json({ snapshot: true });
+    if (used >= MAX_SESSION_BYTES) return c.json({ stop: true });
+
+    const stored = await storeReplayChunk(project.id, sessionId, body.seq, body.e);
+    await redis.set(stateKey, String(Math.max(used, 0) + stored), 'EX', REPLAY_STATE_TTL);
+    return c.json({ ok: true });
+  } catch (e) {
+    console.error('[collect] replay chunk failed:', e instanceof Error ? e.message : e);
+    return c.body(null, 503);
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
 // POST /api/collect/server — trusted server-side ingestion
 //
 // Authenticated with the project's secret write key, so a backend can record
@@ -358,7 +417,7 @@ const serverEventSchema = z.object({
   eventId: z.string().max(64).nullish(),
 });
 
-collect.post('/server', async (c) => {
+collect.post('/server', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'Body too large' }, 413) }), async (c) => {
   const authHeader = c.req.header('authorization') || '';
   const writeKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!writeKey) return c.json({ error: 'Missing write key' }, 401);

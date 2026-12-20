@@ -148,6 +148,7 @@ export const api = {
     json(`/analytics/${id}/correlation${toQueryString({ ...q, goalId })}`),
   sessions: (id: string, q: Query = {}) => json(`/analytics/${id}/sessions${toQueryString(q)}`),
   sessionTimeline: (id: string, sessionId: string) => json(`/analytics/${id}/sessions/${encodeURIComponent(sessionId)}`),
+  sessionReplay: (id: string, sessionId: string) => json(`/analytics/${id}/sessions/${encodeURIComponent(sessionId)}/replay`),
   scrollmap: (id: string, path: string, q: Query = {}) =>
     json(`/analytics/${id}/scrollmap${toQueryString({ ...q, path })}`),
   /** One report as CSV. A plain link can't carry the bearer token, so fetch then save. */
