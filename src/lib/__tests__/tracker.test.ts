@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 
 const SOURCE = readFileSync(resolve('public/t.js'), 'utf8');
 
-type Sent = { t: string; u: string; eid?: string };
+type Sent = { t: string; u: string; eid?: string; props?: Record<string, any> | null };
 
 async function sentEvents(
   fetchMock: ReturnType<typeof vi.fn>,
@@ -118,6 +118,61 @@ describe('tracker semantics', () => {
     install();
     const first = (await sentEvents(fetchMock, beaconMock)).find((e) => e.t === 'pageview');
     expect(first?.eid).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('records an outbound link click without its query string', async () => {
+    install();
+    document.body.innerHTML = '<a id="ext" href="https://other.example/docs?token=secret">Docs</a>';
+    beaconMock.mockClear();
+    document.getElementById('ext')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const out = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'outbound');
+    expect(out).toHaveLength(1);
+    expect(out[0].props?.url).toBe('https://other.example/docs');
+  });
+
+  it('records a file download instead of an outbound click', async () => {
+    install();
+    document.body.innerHTML = '<a id="dl" href="https://cdn.example/files/price-list.pdf">PDF</a>';
+    document.getElementById('dl')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const kinds = (await sentEvents(fetchMock, beaconMock)).map((e) => e.t);
+    expect(kinds).toContain('download');
+    expect(kinds).not.toContain('outbound');
+  });
+
+  it('ignores same-site links', async () => {
+    install();
+    document.body.innerHTML = '<a id="in" href="/pricing">Pricing</a>';
+    document.getElementById('in')!.addEventListener('click', (e) => e.preventDefault());
+    document.getElementById('in')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    const kinds = (await sentEvents(fetchMock, beaconMock)).map((e) => e.t);
+    expect(kinds).not.toContain('outbound');
+  });
+
+  it('records a site search term and masks phone-like numbers', async () => {
+    history.replaceState({}, '', 'http://localhost/search?q=iPhone%2015%209876543210');
+    install();
+    vi.advanceTimersByTime(3500); // past the batch window
+    const search = (await sentEvents(fetchMock, beaconMock)).find((e) => e.t === 'site_search');
+    expect(search?.props?.term).toBe('iphone 15 [number]');
+  });
+
+  it('flags a 404 page from its title, once', async () => {
+    document.title = '404 - Page not found';
+    install();
+    vi.advanceTimersByTime(3500); // past the batch window and the SPA title re-check
+    const hits = (await sentEvents(fetchMock, beaconMock)).filter((e) => e.t === 'not_found');
+    expect(hits).toHaveLength(1);
+    document.title = '';
+  });
+
+  it('reports engaged seconds on page exit, capping idle time', async () => {
+    install();
+    vi.advanceTimersByTime(5000);
+    document.dispatchEvent(new Event('keydown'));
+    vi.advanceTimersByTime(120000); // two idle minutes count as at most 30s
+    window.dispatchEvent(new Event('pagehide'));
+    const end = (await sentEvents(fetchMock, beaconMock)).find((e) => e.t === 'session_end');
+    expect(end?.props?.engaged_sec).toBe(35);
   });
 });
 

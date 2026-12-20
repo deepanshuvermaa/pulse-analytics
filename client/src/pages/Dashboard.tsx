@@ -18,6 +18,7 @@ import Revenue from '../components/tabs/Revenue';
 import Leads from '../components/tabs/Leads';
 import Hunts from '../components/tabs/Hunts';
 import Sites from '../components/tabs/Sites';
+import Interactions from '../components/tabs/Interactions';
 import { Pages, Sources, Performance, Errors, Retention } from '../components/tabs/Reports';
 
 const TABS = [
@@ -26,6 +27,7 @@ const TABS = [
   { key: 'funnels', label: 'Funnels' },
   { key: 'retention', label: 'Retention' },
   { key: 'pages', label: 'Pages' },
+  { key: 'interactions', label: 'Interactions' },
   { key: 'sources', label: 'Sources' },
   { key: 'heatmap', label: 'Heatmap' },
   { key: 'revenue', label: 'Revenue' },
@@ -132,6 +134,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         {tab === 'funnels' && <Funnels projectId={id} state={state} canEdit={canEdit} />}
         {tab === 'retention' && <Retention projectId={id} state={state} />}
         {tab === 'pages' && <Pages projectId={id} state={state} />}
+        {tab === 'interactions' && <Interactions projectId={id} state={state} />}
         {tab === 'sources' && <Sources projectId={id} state={state} />}
         {tab === 'heatmap' && <Heatmap projectId={id} state={state} />}
         {tab === 'revenue' && <Revenue projectId={id} state={state} />}

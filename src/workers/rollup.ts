@@ -125,7 +125,7 @@ export async function rebuildDay(project: ProjectRow, day: string): Promise<void
           COUNT(*) FILTER (WHERE type = 'js_error') AS error_count,
           COUNT(*) FILTER (WHERE type = 'quick_back') AS quick_backs,
           COUNT(*) FILTER (WHERE type = 'form_abandon') AS form_abandons,
-          COUNT(*) FILTER (WHERE type IN ('click','rage_click','dead_click','form_start','form_submit','scroll','custom')) AS interactions,
+          COUNT(*) FILTER (WHERE type IN ('click','rage_click','dead_click','form_start','form_submit','scroll','custom','outbound','download','site_search')) AS interactions,
           MAX((payload->>'lcp')::numeric) FILTER (WHERE type = 'performance') AS worst_lcp,
           COALESCE(MAX((payload->>'duration')::numeric) FILTER (WHERE type = 'session_end'), 0) AS reported_duration,
           BOOL_OR(COALESCE((payload->>'webdriver')::boolean, FALSE)) AS saw_webdriver,

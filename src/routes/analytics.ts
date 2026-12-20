@@ -21,6 +21,7 @@ import { errorsInRange } from '../lib/errors-report.js';
 import { invalidateProject } from '../lib/cache.js';
 import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
+import { interactions } from '../lib/interactions.js';
 
 const analytics = new Hono<AppEnv>();
 analytics.use('*', authMiddleware);
@@ -86,6 +87,15 @@ analytics.get('/:projectId/overview', async (c) => {
   });
 
   return c.json({ ...meta(range, filters), ...data, liveVisitors: await liveCount(project.id) });
+});
+
+// Outbound links, downloads, site search, 404s and engaged time per page.
+analytics.get('/:projectId/interactions', async (c) => {
+  const project = c.get('project');
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('interactions'), await rangeCacheOpen(project.id, range), () =>
+    interactions(project.id, range, filters));
+  return c.json({ ...meta(range, filters), ...data });
 });
 
 analytics.get('/:projectId/timeseries', async (c) => {

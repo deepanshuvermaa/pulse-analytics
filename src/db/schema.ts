@@ -108,7 +108,8 @@ export const events = pgTable('events', {
   eventId: varchar('event_id', { length: 64 }),
 
   /** pageview | custom | click | rage_click | dead_click | js_error | performance
-   *  | form_start | form_submit | form_abandon | quick_back | scroll | session_end */
+   *  | form_start | form_submit | form_abandon | quick_back | scroll | session_end
+   *  | outbound | download | site_search | not_found */
   type: varchar('type', { length: 30 }).notNull(),
   /** Custom event name, for type = 'custom'. */
   name: varchar('name', { length: 120 }),

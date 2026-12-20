@@ -20,6 +20,7 @@ const EVENT_TYPES = [
   'pageview', 'custom', 'click', 'rage_click', 'dead_click', 'js_error',
   'performance', 'form_start', 'form_submit', 'form_abandon', 'quick_back',
   'scroll', 'session_end', 'identify',
+  'outbound', 'download', 'site_search', 'not_found',
 ] as const;
 
 const singleEvent = z.object({

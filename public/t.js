@@ -16,11 +16,15 @@
  *   data-api="https://analytics.yoursite.com"   custom collector origin (CNAME proxy)
  *   data-track-query="true"     count query-string changes as pageviews
  *   data-capture-text="true"    include clicked text (off by default; can leak PII)
+ *   data-outbound="false"       stop recording clicks on links to other sites
+ *   data-downloads="false"      stop recording file downloads
+ *   data-search-params="q,s"    query params that hold a site-search term (default q,s,search,query,keyword)
  *
  * API:
  *   pulse('event', 'signup_completed', { plan: 'pro' })
  *   pulse('identify', 'user_123')
  *   pulse('pageview')
+ *   pulse('404')                mark the current page as not found
  *   pulse('opt_out') / pulse('opt_in')
  */
 (function (window, document) {
@@ -43,6 +47,12 @@
   var CAPTURE_TEXT = script.getAttribute('data-capture-text') === 'true';
   var EXCLUDES = (script.getAttribute('data-exclude') || '').split(',')
     .map(function (s) { return s.trim(); }).filter(Boolean);
+  var TRACK_OUTBOUND = script.getAttribute('data-outbound') !== 'false';
+  var TRACK_DOWNLOADS = script.getAttribute('data-downloads') !== 'false';
+  var SEARCH_PARAMS = (script.getAttribute('data-search-params') || 'q,s,search,query,keyword').split(',')
+    .map(function (s) { return s.trim(); }).filter(Boolean);
+  var DOWNLOAD_EXT = /\.(pdf|xlsx?|docx?|pptx?|pps|txt|rtf|csv|odt|ods|epub|key|exe|msi|dmg|pkg|apk|deb|rpm|iso|7z|rar|gz|tgz|zip|avi|mov|mp4|mpeg|wmv|webm|mp3|wav|wma|midi)$/i;
+  var IDLE_MS = 30000;
 
   var OPT_OUT_KEY = '_pulse_opt_out';
   var DURABLE_KEY = '_pulse_did';
@@ -79,6 +89,10 @@
   var pageEnded = false;
   var queue = [];
   var flushTimer = null;
+  var engagedMs = 0;
+  var lastActive = Date.now();
+  var isHidden = document.visibilityState === 'hidden';
+  var notFoundSent = false;
 
   function pageKey() {
     return TRACK_QUERY ? (location.pathname + location.search) : location.pathname;
@@ -91,6 +105,13 @@
     var hex = '';
     for (var j = 0; j < bytes.length; j++) hex += (bytes[j] + 256).toString(16).slice(1);
     return hex;
+  }
+
+  // Search terms keep their digits ("iphone 15"), but not emails or phone-like runs.
+  function redactTerm(text) {
+    return String(text || '')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+      .replace(/\d{6,}/g, '[number]');
   }
 
   function redact(text) {
@@ -221,7 +242,76 @@
     maxScroll = 0;
     currentPath = path;
     pageEnded = false;
+    engagedMs = 0;
+    lastActive = now;
+    notFoundSent = false;
     track('pageview', utmParams());
+
+    var search = searchTerm();
+    if (search) track('site_search', search);
+    // SPA routers often set the title after the route change.
+    checkNotFound();
+    setTimeout(function () { if (pageKey() === path) checkNotFound(); }, 600);
+  }
+
+  // ── Engaged time ──────────────────────────────────────────
+  // Foreground time with an idle cap: a tab left open behind others is not reading.
+
+  function tickEngaged() {
+    var now = Date.now();
+    if (!isHidden) engagedMs += Math.min(now - lastActive, IDLE_MS);
+    lastActive = now;
+  }
+
+  function onActivity() {
+    if (Date.now() - lastActive > 1000) tickEngaged();
+  }
+
+  // ── Site search and 404s ──────────────────────────────────
+
+  function searchTerm() {
+    try {
+      var params = new URLSearchParams(location.search);
+      for (var i = 0; i < SEARCH_PARAMS.length; i++) {
+        var v = params.get(SEARCH_PARAMS[i]);
+        if (v && v.trim()) return { term: redactTerm(v.trim().toLowerCase()).slice(0, 100), param: SEARCH_PARAMS[i] };
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function looksNotFound() {
+    if (document.querySelector && document.querySelector('meta[name="pulse-404"]')) return true;
+    return /(^|\D)404(\D|$)|page not found|^not found/i.test(document.title || '');
+  }
+
+  function checkNotFound(force) {
+    if (notFoundSent || !(force || looksNotFound())) return;
+    notFoundSent = true;
+    track('not_found', null);
+  }
+
+  // ── Outbound links and downloads ──────────────────────────
+
+  function trackLink(target) {
+    var a = target && target.closest ? target.closest('a[href]') : null;
+    if (!a) return;
+    var url;
+    try { url = new URL(a.href, location.href); } catch (e) { return; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    // Query strings are dropped: they carry tokens and emails as often as not.
+    var clean = url.origin + url.pathname;
+    if (TRACK_DOWNLOADS && (a.hasAttribute('download') || DOWNLOAD_EXT.test(url.pathname))) {
+      track('download', { url: clean });
+      flush(true);
+    } else if (TRACK_OUTBOUND && url.hostname !== location.hostname) {
+      track('outbound', { url: clean });
+      flush(true);
+    }
+  }
+
+  function onAuxClick(event) {
+    if (event.button === 1) trackLink(event.target);
   }
 
   function endPage(useBeacon, abandoning) {
@@ -231,9 +321,11 @@
     }
     pageEnded = true;
     if (abandoning && formState.started && !formState.submitted) reportFormAbandon();
+    tickEngaged();
 
     track('session_end', {
       duration: Math.round((Date.now() - pageStart) / 1000),
+      engaged_sec: Math.round(engagedMs / 1000),
       scroll_depth: maxScroll,
       path: currentPath
     });
@@ -316,6 +408,7 @@
     if (!target || target.nodeType !== 1) return;
 
     detectRageClick(event);
+    trackLink(target);
 
     var interactive = target.closest ? target.closest(INTERACTIVE) : null;
 
@@ -554,6 +647,9 @@
       case 'pageview':
         pageview();
         break;
+      case '404':
+        checkNotFound(true);
+        break;
       case 'opt_out':
         try { localStorage.setItem(OPT_OUT_KEY, '1'); } catch (e) { /* ignore */ }
         break;
@@ -579,7 +675,15 @@
 
   function onVisibility() {
     // Hidden only flushes; session_end waits for pagehide so a tab switch is not a new session.
-    if (document.visibilityState === 'hidden') { reportVitals(); flush(true); }
+    if (document.visibilityState === 'hidden') {
+      tickEngaged();
+      isHidden = true;
+      reportVitals();
+      flush(true);
+    } else {
+      isHidden = false;
+      lastActive = Date.now();
+    }
   }
   function onHide() { reportVitals(); endPage(true, true); }
   function onHash() { if (TRACK_QUERY) onRouteChange(); }
@@ -591,7 +695,12 @@
   if (!pendingHadPageview) pageview();
 
   window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('scroll', onActivity, { passive: true });
+  document.addEventListener('mousemove', onActivity, { passive: true });
+  document.addEventListener('keydown', onActivity, true);
+  document.addEventListener('touchstart', onActivity, { passive: true });
   document.addEventListener('click', onClick, true);
+  document.addEventListener('auxclick', onAuxClick, true);
   document.addEventListener('focusin', onFocusIn, true);
   document.addEventListener('submit', onSubmit, true);
   window.addEventListener('error', onError);
@@ -614,7 +723,12 @@
   // Lets tests (and a rare remount) drop listeners instead of stacking a second tracker.
   window.__pulse_teardown = function () {
     window.removeEventListener('scroll', onScroll);
+    window.removeEventListener('scroll', onActivity);
+    document.removeEventListener('mousemove', onActivity);
+    document.removeEventListener('keydown', onActivity, true);
+    document.removeEventListener('touchstart', onActivity);
     document.removeEventListener('click', onClick, true);
+    document.removeEventListener('auxclick', onAuxClick, true);
     document.removeEventListener('focusin', onFocusIn, true);
     document.removeEventListener('submit', onSubmit, true);
     window.removeEventListener('error', onError);
