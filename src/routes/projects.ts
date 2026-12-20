@@ -9,6 +9,7 @@ import bcrypt from 'bcryptjs';
 import { authMiddleware } from '../middleware/auth.js';
 import { requireProject } from '../middleware/project.js';
 import { isValidTimezone, normalizeTimezone } from '../lib/time.js';
+import { requestRebuild } from '../workers/rollup.js';
 import { liveCounts } from '../lib/redis.js';
 import { invalidateProject } from '../lib/cache.js';
 import { invalidateProjectConfig } from './collect.js';
@@ -45,7 +46,8 @@ function newWriteKey(): string {
 
 function snippetFor(origin: string, project: Project): string {
   const identity = project.identityMode === 'persistent' ? ' data-identity="persistent"' : '';
-  return `<script defer src="${origin}/t.js" data-id="${project.id}"${identity}></script>`;
+  const snippetId = project.snippetId || project.id;
+  return `<script defer src="${origin}/t.js" data-id="${snippetId}"${identity}></script>`;
 }
 
 function baseOrigin(url: string): string {
@@ -85,12 +87,14 @@ router.get('/', async (c) => {
     orderBy: (p, { desc }) => [desc(p.createdAt)],
   });
 
-  const shared = (await db.execute(sql`
-    SELECT p.* FROM projects p
-    JOIN project_members m ON m.project_id = p.id
-    WHERE m.user_id = ${userId}
-    ORDER BY p.created_at DESC
-  `)) as unknown as Project[];
+  const sharedRows = await db.query.projects.findMany({
+    where: (p, { inArray }) => inArray(
+      p.id,
+      db.select({ id: projectMembers.projectId }).from(projectMembers).where(eq(projectMembers.userId, userId)),
+    ),
+    orderBy: (p, { desc }) => [desc(p.createdAt)],
+  });
+  const shared = sharedRows.filter((p) => !owned.some((o) => o.id === p.id));
 
   const all = [...owned, ...shared];
   const live = await liveCounts(all.map((p) => p.id));
@@ -119,14 +123,16 @@ router.post('/', async (c) => {
 
   const timezone = normalizeTimezone(body.data.timezone);
 
+  const id = nanoid(12);
   const [project] = await db.insert(projects).values({
-    id: nanoid(12),
+    id,
     userId,
     name: body.data.name,
     domain: body.data.domain,
     timezone,
     identityMode: body.data.identityMode ?? 'cookieless',
     writeKey: newWriteKey(),
+    snippetId: id,
   }).returning();
 
   return c.json({
@@ -173,6 +179,9 @@ router.patch('/:id', requireProject('admin'), async (c) => {
   const [updated] = await db.update(projects).set(patch).where(eq(projects.id, project.id)).returning();
 
   await invalidateProjectConfig(project.id);
+  if (body.data.timezone !== undefined && patch.timezone !== project.timezone) {
+    await requestRebuild(project.id);
+  }
   await invalidateProject(project.id);
 
   return c.json({ project: present(updated, c.get('projectRole')) });
@@ -194,46 +203,25 @@ router.post('/:id/rotate-write-key', requireProject('admin'), async (c) => {
 /**
  * Rotate the public snippet id.
  *
- * The previous implementation created a new project row and deleted the old one,
- * which cascade-deleted every event the customer had ever collected. This moves
- * the existing rows to the new id inside one transaction instead, so history
- * survives and only the old snippet stops working.
+ * The project primary key stays put, so leads, API keys, hunt plans and every
+ * analytics row survive. Only the value embedded in the tracker snippet changes.
  */
 router.post('/:id/regenerate', requireProject('admin'), async (c) => {
   const project = c.get('project');
-  const newId = nanoid(12);
+  const snippetId = nanoid(12);
 
-  await db.transaction(async (tx) => {
-    // Insert the new identity first so foreign keys stay satisfied throughout.
-    await tx.insert(projects).values({
-      ...project,
-      id: newId,
-      writeKey: newWriteKey(),
-      publicKeyVersion: project.publicKeyVersion + 1,
-      shareSlug: null,
-      sharePasswordHash: null,
-    });
-
-    for (const table of [
-      'events', 'sessions', 'daily_visitors', 'visitor_profiles', 'daily_stats',
-      'daily_pages', 'page_transitions', 'error_groups', 'rollup_state',
-    ]) {
-      await tx.execute(sql`UPDATE ${sql.raw(table)} SET project_id = ${newId} WHERE project_id = ${project.id}`);
-    }
-    for (const table of ['goals', 'funnels', 'alerts', 'project_members']) {
-      await tx.execute(sql`UPDATE ${sql.raw(table)} SET project_id = ${newId} WHERE project_id = ${project.id}`);
-    }
-
-    await tx.delete(projects).where(eq(projects.id, project.id));
-  });
+  const [updated] = await db.update(projects)
+    .set({ snippetId, publicKeyVersion: project.publicKeyVersion + 1 })
+    .where(eq(projects.id, project.id))
+    .returning();
 
   await invalidateProjectConfig(project.id);
+  if (project.snippetId) await invalidateProjectConfig(project.snippetId);
   await invalidateProject(project.id);
 
-  const [moved] = await db.select().from(projects).where(eq(projects.id, newId));
   return c.json({
-    project: present(moved, 'owner'),
-    snippet: snippetFor(baseOrigin(c.req.url), moved),
+    project: present(updated, 'owner'),
+    snippet: snippetFor(baseOrigin(c.req.url), updated),
     historyPreserved: true,
   });
 });

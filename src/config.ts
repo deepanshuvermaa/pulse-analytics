@@ -47,6 +47,11 @@ export const env = {
 
   /** Email that is force-promoted to admin on boot. Optional. */
   ADMIN_EMAIL: process.env.ADMIN_EMAIL || '',
+  /** Comma-separated emails that receive the admin role on register. */
+  ADMIN_EMAILS: (process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
 
   /**
    * Commit actually running, surfaced on /health. Railway injects
@@ -59,7 +64,9 @@ export const env = {
    * Server-side secret mixed into the daily visitor salt. Rotating this
    * invalidates all cookieless visitor identities immediately.
    */
-  IDENTITY_PEPPER: process.env.IDENTITY_PEPPER || required('JWT_SECRET'),
+  IDENTITY_PEPPER: NODE_ENV === 'production'
+    ? required('IDENTITY_PEPPER')
+    : (process.env.IDENTITY_PEPPER || process.env.JWT_SECRET || ''),
 
   /** Ingest pipeline. */
   INGEST_STREAM: 'pulse:events',
@@ -98,6 +105,14 @@ export const env = {
 
   /** Free-plan project cap for non-admin users. */
   MAX_PROJECTS_FREE: int('MAX_PROJECTS_FREE', 5),
+
+  /** Optional email delivery. Alerts and password reset stay local-only until this is set. */
+  RESEND_API_KEY: process.env.RESEND_API_KEY || '',
+  MAIL_FROM: process.env.MAIL_FROM || 'Pulse Analytics <noreply@localhost>',
+  /** Public origin used in password-reset links. */
+  APP_ORIGIN: process.env.APP_ORIGIN || process.env.CORS_ORIGIN || 'http://localhost:5173',
+  /** Offline IPv4 country table (`start,end,CC` integers). Never stores visitor IPs. */
+  GEOIP_CSV: process.env.GEOIP_CSV || '',
 
   /** Analytics query cache TTLs, in seconds. */
   CACHE_TTL_OPEN: int('CACHE_TTL_OPEN', 60),

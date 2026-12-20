@@ -784,7 +784,7 @@ function Sharing({ projectId, project, onSaved }: { projectId: string; project: 
   async function toggle(enabled: boolean) {
     setBusy(true);
     try {
-      const res = await api.setShare(projectId, { enabled, password: password || null });
+      const res = await api.setShare(projectId, { enabled, ...(password ? { password } : {}) });
       setUrl(res.shareSlug ? `${window.location.origin}/share/${res.shareSlug}` : null);
       onSaved();
     } finally {
@@ -816,6 +816,23 @@ function Sharing({ projectId, project, onSaved }: { projectId: string; project: 
               <button onClick={() => toggle(false)} disabled={busy} className="text-sm text-red-600 hover:underline px-3">
                 Disable sharing
               </button>
+              {project.shareProtected && (
+                <button
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await api.setShare(projectId, { enabled: true, password: null });
+                      onSaved();
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  disabled={busy}
+                  className="text-sm text-forest-muted hover:underline px-3"
+                >
+                  Remove password
+                </button>
+              )}
             </div>
           </>
         ) : (
@@ -833,7 +850,7 @@ function DangerZone({ projectId, onChanged }: { projectId: string; onChanged: ()
   const [message, setMessage] = useState<string | null>(null);
 
   async function rotateSnippet() {
-    if (!confirm('Generate a new snippet ID?\n\nThe old snippet stops working immediately. All historical data is preserved and moved to the new ID.')) return;
+    if (!confirm('Generate a new snippet ID?\n\nThe old snippet stops working immediately. Historical data, leads and API keys stay on this project.')) return;
     setBusy(true);
     try {
       await api.regenerateProject(projectId);

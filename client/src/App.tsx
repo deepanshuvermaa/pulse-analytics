@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 import CreateProject from './pages/CreateProject';
 import Admin from './pages/Admin';
 import Share from './pages/Share';
+import Reset from './pages/Reset';
 
 export default function App() {
   const [user, setUser] = useState<any>(null);
@@ -17,8 +18,7 @@ export default function App() {
     const token = api.getToken();
     if (token) {
       // Always fetch fresh user data from server
-      fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
-        .then(r => r.ok ? r.json() : null)
+      api.me()
         .then(data => {
           if (data?.user) { setUser(data.user); localStorage.setItem('pulse_user', JSON.stringify(data.user)); }
           else { api.clearTokens(); localStorage.removeItem('pulse_user'); }
@@ -47,6 +47,7 @@ export default function App() {
       <Route path="/share/:slug" element={<Share />} />
       <Route path="/" element={user ? <Navigate to="/projects" /> : <Landing />} />
       <Route path="/login" element={user ? <Navigate to="/projects" /> : <Auth mode="login" onAuth={handleAuth} />} />
+      <Route path="/reset" element={<Reset />} />
       <Route path="/signup" element={user ? <Navigate to="/projects" /> : <Auth mode="signup" onAuth={handleAuth} />} />
       <Route path="/projects" element={user ? <Projects user={user} onLogout={handleLogout} /> : <Navigate to="/login" />} />
       <Route path="/dashboard/:id" element={user ? <Dashboard user={user} onLogout={handleLogout} /> : <Navigate to="/login" />} />

@@ -6,7 +6,8 @@ import { eq } from 'drizzle-orm';
 import { resolveRange } from '../lib/time.js';
 import { parseFilters } from '../lib/filters.js';
 import { summaryWithComparison, timeseries, pages, breakdown } from '../lib/reports.js';
-import { liveCount } from '../lib/redis.js';
+import { liveCount, rateLimit } from '../lib/redis.js';
+import { clientIp } from '../lib/identity.js';
 import { createAccessToken, verifyAccessToken } from '../lib/auth.js';
 import type { Project } from '../lib/types.js';
 
@@ -55,6 +56,11 @@ share.post('/:slug/unlock', async (c) => {
   const project = await loadShared(slug);
   if (!project) return c.json({ error: 'Not found' }, 404);
   if (!project.sharePasswordHash) return c.json({ token: null, open: true });
+
+  const ip = clientIp({ get: (n) => c.req.header(n) });
+  if (!(await rateLimit(`rl:share:${slug}:${ip}`, 10, 60))) {
+    return c.json({ error: 'Too many attempts' }, 429);
+  }
 
   const body = await c.req.json().catch(() => ({}));
   const password = typeof body?.password === 'string' ? body.password : '';
