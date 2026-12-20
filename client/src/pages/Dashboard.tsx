@@ -129,7 +129,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
       </div>
 
       <div key={`${tab}-${reloadKey}`}>
-        {tab === 'overview' && <Overview projectId={id} state={state} identityMode={project.identityMode} />}
+        {tab === 'overview' && <Overview projectId={id} state={state} identityMode={project.identityMode} canEdit={canEdit} />}
         {tab === 'behaviour' && <Behaviour projectId={id} state={state} />}
         {tab === 'funnels' && <Funnels projectId={id} state={state} canEdit={canEdit} />}
         {tab === 'retention' && <Retention projectId={id} state={state} />}

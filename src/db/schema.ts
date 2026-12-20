@@ -476,6 +476,20 @@ export const rollupState = pgTable('rollup_state', {
   pk: primaryKey({ columns: [t.projectId, t.day] }),
 }));
 
+/** A dated note drawn on traffic charts: "launched pricing", "started ads". */
+export const annotations = pgTable('annotations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  /** Local calendar day in the project's timezone. */
+  day: date('day').notNull(),
+  text: varchar('text', { length: 200 }).notNull(),
+  color: varchar('color', { length: 16 }).default('slate').notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  projectDayIdx: index('idx_annotations_project_day').on(t.projectId, t.day),
+}));
+
 // ═══════════════════════════════════════════════════════════
 // RELATIONS
 // ═══════════════════════════════════════════════════════════

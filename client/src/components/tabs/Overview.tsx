@@ -1,8 +1,10 @@
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts';
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend, ReferenceLine } from 'recharts';
 import { Activity } from 'lucide-react';
-import { useReport } from '../../lib/useReport';
+import { api } from '../../api';
+import { useReport, useAsync } from '../../lib/useReport';
 import { formatBucket, formatDuration, formatNumber, type QueryState } from '../../lib/query-state';
 import { Panel, StatCard, EmptyState, ErrorNote, BarRow } from '../ui';
+import { AnnotationList, ANNOTATION_COLORS, annotationBucket, type Annotation } from '../Annotations';
 
 const CHART_METRICS = [
   { key: 'visitors', label: 'Visitors', color: '#3d8b42' },
@@ -10,10 +12,11 @@ const CHART_METRICS = [
   { key: 'sessions', label: 'Sessions', color: '#2d6e32' },
 ];
 
-export default function Overview({ projectId, state, identityMode }: { projectId: string; state: QueryState; identityMode?: string }) {
+export default function Overview({ projectId, state, identityMode, canEdit = false }: { projectId: string; state: QueryState; identityMode?: string; canEdit?: boolean }) {
   const overview = useReport(projectId, 'overview', state.query, { refreshMs: 60_000 });
   const audience = useReport(projectId, 'audience', state.query);
   const pages = useReport(projectId, 'pages', { ...state.query, limit: '8' });
+  const notes = useAsync(() => api.getAnnotations(projectId, state.query), [projectId, state.signature]);
 
   if (overview.error) return <ErrorNote message={overview.error} onRetry={overview.reload} />;
 
@@ -25,6 +28,14 @@ export default function Overview({ projectId, state, identityMode }: { projectId
   const changeHint = overview.data?.stats?.compared
     ? 'Change compares complete days, or the same elapsed hours when the range is today'
     : undefined;
+
+  const annotations: Annotation[] = notes.data?.annotations ?? [];
+  const buckets = series.map((p: any) => String(p.bucket));
+  const notesByBucket = new Map<string, Annotation[]>();
+  for (const a of annotations) {
+    const b = annotationBucket(a.day, buckets, granularity);
+    if (b) notesByBucket.set(b, [...(notesByBucket.get(b) ?? []), a]);
+  }
 
   const maxSource = Math.max(1, ...(audience.data?.sources ?? []).map((s: any) => s.visitors));
   const maxPage = Math.max(1, ...(pages.data?.data ?? []).map((p: any) => p.views));
@@ -104,9 +115,22 @@ export default function Overview({ projectId, state, identityMode }: { projectId
                 <YAxis tick={{ fontSize: 11, fill: '#4b5b47' }} allowDecimals={false} width={48} />
                 <Tooltip
                   contentStyle={{ borderRadius: 12, border: '1px solid #dceede', fontSize: 12 }}
-                  labelFormatter={(b) => formatBucket(String(b), granularity)}
+                  labelFormatter={(b) => {
+                    const label = formatBucket(String(b), granularity);
+                    const here = notesByBucket.get(String(b));
+                    return here ? `${label} · ${here.map((a) => a.text).join(' · ')}` : label;
+                  }}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
+                {[...notesByBucket].map(([bucket, list]) => (
+                  <ReferenceLine
+                    key={bucket}
+                    x={bucket}
+                    stroke={ANNOTATION_COLORS[list[0].color] ?? ANNOTATION_COLORS.slate}
+                    strokeDasharray="4 3"
+                    label={{ value: list.length > 1 ? `${list.length} notes` : list[0].text.slice(0, 24), position: 'insideTopLeft', fontSize: 10, fill: '#4b5b47' }}
+                  />
+                ))}
                 {CHART_METRICS.map((m) => (
                   <Area
                     key={m.key}
@@ -122,6 +146,13 @@ export default function Overview({ projectId, state, identityMode }: { projectId
             </ResponsiveContainer>
           </div>
         )}
+        <AnnotationList
+          projectId={projectId}
+          notes={annotations}
+          defaultDay={overview.data?.range?.to ?? new Date().toISOString().slice(0, 10)}
+          canEdit={canEdit}
+          onChange={notes.reload}
+        />
       </Panel>
 
       <div className="grid lg:grid-cols-2 gap-6">

@@ -8,8 +8,8 @@
  * `errors` instead of sinking the whole export.
  */
 import { db, sql as pg } from '../db/index.js';
-import { sql, eq } from 'drizzle-orm';
-import { funnels as funnelsTable, goals as goalsTable } from '../db/schema.js';
+import { sql, eq, and, between, asc } from 'drizzle-orm';
+import { annotations as annotationsTable, funnels as funnelsTable, goals as goalsTable } from '../db/schema.js';
 import type { ResolvedRange } from './time.js';
 import type { Filters } from './filters.js';
 import type { Project } from './types.js';
@@ -17,6 +17,7 @@ import { summaryWithComparison, timeseries, pages, breakdown, customEvents, perf
 import { exitPages, frustrationByPage, formAbandonment, retention } from './insights.js';
 import { errorsInRange } from './errors-report.js';
 import { buildDigest } from './digest.js';
+import { interactions } from './interactions.js';
 import { computeFunnel } from './funnel-engine.js';
 import { ensureFreshRollup } from '../workers/rollup.js';
 
@@ -111,7 +112,7 @@ export async function buildExport(project: Project, range: ResolvedRange, opts: 
   const [
     summary, insights, series, topPages, exits, channels, sources, referrers, campaigns,
     utmSources, utmMediums, entryPages, countries, devices, browsers, oses, events, vitals, frustration, forms, cohorts,
-    goals, funnels, revenue, leads,
+    goals, funnels, revenue, leads, notes, measured,
   ] = await Promise.all([
     s('summary', () => summaryWithComparison(pid, range, f)),
     s('insights', () => buildDigest(project, range)),
@@ -144,6 +145,10 @@ export async function buildExport(project: Project, range: ResolvedRange, opts: 
     }),
     s('revenue', () => revenueReport(project, range)),
     s('leads', () => leadsReport(project, range, opts)),
+    s('annotations', () => db.select({ day: annotationsTable.day, text: annotationsTable.text }).from(annotationsTable)
+      .where(and(eq(annotationsTable.projectId, pid), between(annotationsTable.day, range.fromDate, range.toDate)))
+      .orderBy(asc(annotationsTable.day))),
+    s('interactions', () => interactions(pid, range, f, 25)),
   ]);
 
   const errorGroups = await s('errors', async () => (await errorsInRange(pid, range, { includeResolved: false, limit: 30 })).errors);
@@ -155,7 +160,7 @@ export async function buildExport(project: Project, range: ResolvedRange, opts: 
       from: range.fromDate, to: range.toDate, timezone: range.tz,
       comparedTo: range.compare ? { from: range.compare.fromDate, to: range.compare.toDate } : null,
     },
-    summary, insights, timeseries: series, pages: topPages, exits,
+    summary, insights, annotations: notes, timeseries: series, pages: topPages, exits, interactions: measured,
     audience: { channels, sources, referrers, campaigns, utmSources, utmMediums, entryPages, countries, devices, browsers, operatingSystems: oses },
     customEvents: events, performance: vitals, frustration, formAbandonment: forms, retention: cohorts,
     javascriptErrors: errorGroups?.map((e) => ({
@@ -239,8 +244,18 @@ export function exportToMarkdown(b: ExportBundle): string {
       : [['last_seen_at', 'Last seen'], ['business_type', 'Type'], ['city', 'City'], ['source', 'Source'], ['channel', 'Channel'], ['status', 'Status'], ['score', 'Score']]));
   }
 
+  const notes = get<Row[]>('annotations');
+  if (notes?.length) push('## Annotations (what the team changed, and when)', '', table(notes, [['day', 'Day'], ['text', 'Note']]));
   push('## Traffic over time', '', table(get<Row[]>('timeseries'), [['bucket', 'Period'], ['visitors', 'Visitors'], ['sessions', 'Sessions'], ['pageviews', 'Pageviews'], ['bounces', 'Bounces'], ['conversions', 'Conversions']]));
   push('## Pages', '', table(get<Row[]>('pages'), [['path', 'Path'], ['views', 'Views'], ['visitors', 'Visitors'], ['entrances', 'Entrances'], ['exits', 'Exits'], ['avgTimeSec', 'Avg time (s)'], ['bounceRate', 'Bounce %'], ['exitRate', 'Exit %'], ['avgScroll', 'Scroll %']]));
+  const measured = get<Record<string, Row[]>>('interactions');
+  if (measured) {
+    push('## Outbound links', '', table(measured.outbound, [['url', 'URL'], ['clicks', 'Clicks'], ['visitors', 'Visitors']]));
+    push('## File downloads', '', table(measured.downloads, [['file', 'File'], ['downloads', 'Downloads'], ['visitors', 'Visitors']]));
+    push('## Site search terms', '', table(measured.searches, [['term', 'Term'], ['searches', 'Searches'], ['visitors', 'Visitors']]));
+    push('## Broken pages (404)', '', table(measured.notFound, [['path', 'Path'], ['hits', 'Hits'], ['visitors', 'Visitors'], ['lastReferrer', 'Last referrer']]));
+    push('## Engaged time by page', '', table(measured.engagement, [['path', 'Path'], ['avgEngagedSec', 'Avg engaged (s)'], ['medianEngagedSec', 'Median (s)'], ['samples', 'Page exits']]));
+  }
   push('## Where visitors leave', '', table(get<Row[]>('exits'), [['path', 'Path'], ['exits', 'Exits'], ['views', 'Views'], ['exitRate', 'Exit %'], ['avgScrollAtExit', 'Scroll at exit %'], ['frustrationRate', 'Frustration %']]));
 
   const aud = get<Record<string, Row[] | null>>('audience');

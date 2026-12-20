@@ -31,6 +31,7 @@ export async function runMigrations(sql: Sql): Promise<void> {
       ['create-lead-tables', createLeadTables],
       ['repair-double-encoded-payloads', repairDoubleEncodedPayloads],
       ['upgrade-ingest-columns', upgradeIngestColumns],
+      ['create-feature-tables', createFeatureTables],
     ];
 
     for (const [name, run] of phases) {
@@ -695,4 +696,20 @@ async function repairDoubleEncodedPayloads(sql: Sql): Promise<void> {
   const projectIds = [...new Set(fixed.map((r) => String(r.project_id)))];
   await sql`UPDATE rollup_state SET sealed = FALSE WHERE project_id = ANY(${projectIds})`;
   console.log(`[migrate] repaired ${fixed.length} double-encoded event payloads; affected days will rebuild`);
+}
+
+/** Tables for product features added after the analytics core. Idempotent. */
+async function createFeatureTables(sql: Sql): Promise<void> {
+  await sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS annotations (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      day DATE NOT NULL,
+      text VARCHAR(200) NOT NULL,
+      color VARCHAR(16) DEFAULT 'slate' NOT NULL,
+      created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_annotations_project_day ON annotations(project_id, day);
+  `);
 }

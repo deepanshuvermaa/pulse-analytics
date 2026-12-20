@@ -155,6 +155,10 @@ export const api = {
   createGoal: (id: string, data: unknown) => json(`/goals/${id}`, { method: 'POST', body: JSON.stringify(data) }),
   deleteGoal: (id: string, goalId: string) => json(`/goals/${id}/${goalId}`, { method: 'DELETE' }),
   goalReport: (id: string, q: Query = {}) => json(`/goals/${id}/report${toQueryString(q)}`),
+  getAnnotations: (id: string, q: Query = {}) => json(`/annotations/${id}${toQueryString(q)}`),
+  createAnnotation: (id: string, data: { day: string; text: string; color?: string }) =>
+    json(`/annotations/${id}`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteAnnotation: (id: string, annotationId: string) => json(`/annotations/${id}/${annotationId}`, { method: 'DELETE' }),
 
   // Revenue
   revenueOverview: (id: string, q: Query = {}) => json(`/payments/${id}/overview${toQueryString(q)}`),
