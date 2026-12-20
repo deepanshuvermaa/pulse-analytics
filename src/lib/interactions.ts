@@ -96,7 +96,7 @@ export function fileName(url: string): string {
 export async function scrollMap(projectId: string, range: DayRange, filters: Filters, path: string) {
   const where = sql`${scope(projectId, range, { ...filters, path: undefined }, 'session_end')}
     AND COALESCE(e.payload->>'path', e.path) = ${path}
-    AND (e.payload->>'seen_pct') ~ '^[0-9]+(\.[0-9]+)?$'`;
+    AND (e.payload->>'seen_pct') ~ '^[0-9]+(\\.[0-9]+)?$'`;
   const [bands, [totals]] = await Promise.all([
     rows(sql`
       SELECT LEAST(100, FLOOR((e.payload->>'seen_pct')::numeric / 5) * 5)::int AS band, COUNT(*) AS views

@@ -23,6 +23,7 @@ import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
 import { interactions, scrollMap } from '../lib/interactions.js';
 import { activeUsers } from '../lib/active-users.js';
+import { eventProperties, eventPropertyBreakdown, PROP_KEY } from '../lib/event-props.js';
 import { listSessions, sessionTimeline, SESSION_FLAGS, type SessionFlag } from '../lib/sessions-explorer.js';
 
 const analytics = new Hono<AppEnv>();
@@ -171,6 +172,28 @@ analytics.get('/:projectId/events', async (c) => {
   const data = await cached(keyFor('events'), (await rangeCacheOpen(project.id, range)), () =>
     customEvents(project.id, range, filters));
   return c.json({ ...meta(range, filters), data });
+});
+
+/** Property keys one custom event carries. */
+analytics.get('/:projectId/events/:name/properties', async (c) => {
+  const project = c.get('project');
+  const name = (c.req.param('name') ?? '').slice(0, 120);
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('event-props', { name }), await rangeCacheOpen(project.id, range), () =>
+    eventProperties(project.id, range, filters, name));
+  return c.json({ ...meta(range, filters), name, data });
+});
+
+/** One custom event split by the values of one property, with conversion rate. */
+analytics.get('/:projectId/events/:name/breakdown', async (c) => {
+  const project = c.get('project');
+  const name = (c.req.param('name') ?? '').slice(0, 120);
+  const prop = c.req.query('prop') ?? '';
+  if (!PROP_KEY.test(prop)) return c.json({ error: 'prop must be a property key (letters, digits, _ . -)' }, 400);
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('event-prop-breakdown', { name, prop }), await rangeCacheOpen(project.id, range), () =>
+    eventPropertyBreakdown(project.id, range, filters, name, prop));
+  return c.json({ ...meta(range, filters), name, prop, data });
 });
 
 analytics.get('/:projectId/performance', async (c) => {

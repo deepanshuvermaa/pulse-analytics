@@ -21,6 +21,7 @@ import Sites from '../components/tabs/Sites';
 import Interactions from '../components/tabs/Interactions';
 import ActiveUsers from '../components/tabs/ActiveUsers';
 import Sessions from '../components/tabs/Sessions';
+import Events from '../components/tabs/Events';
 import { Pages, Sources, Performance, Errors, Retention } from '../components/tabs/Reports';
 
 const TABS = [
@@ -31,6 +32,7 @@ const TABS = [
   { key: 'pages', label: 'Pages' },
   { key: 'interactions', label: 'Interactions' },
   { key: 'sessions', label: 'Sessions' },
+  { key: 'events', label: 'Events' },
   { key: 'sources', label: 'Sources' },
   { key: 'heatmap', label: 'Heatmap' },
   { key: 'revenue', label: 'Revenue' },
@@ -81,7 +83,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
       <div className="sticky top-[57px] z-30 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-meadow-50/95 backdrop-blur-sm border-b border-meadow-200 mb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 order-2 sm:order-1">
-            <FilterBar state={state} />
+            <FilterBar state={state} projectId={id} canEdit={canEdit} />
           </div>
           <div className="flex items-center gap-2 order-1 sm:order-2 ml-auto">
             <button
@@ -146,6 +148,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         {tab === 'sources' && <Sources projectId={id} state={state} />}
         {tab === 'heatmap' && <Heatmap projectId={id} state={state} />}
         {tab === 'sessions' && <Sessions projectId={id} state={state} />}
+        {tab === 'events' && <Events projectId={id} state={state} />}
         {tab === 'revenue' && <Revenue projectId={id} state={state} />}
         {tab === 'leads' && <Leads projectId={id} canEdit={canEdit} />}
         {tab === 'hunts' && <Hunts projectId={id} canEdit={canEdit} />}

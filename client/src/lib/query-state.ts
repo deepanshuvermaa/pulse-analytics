@@ -42,7 +42,7 @@ export const COMPARE_MODES = [
 export const FILTER_KEYS = [
   'path', 'entryPath', 'exitPath', 'source', 'channel', 'referrerHost',
   'country', 'device', 'browser', 'os', 'utmSource', 'utmMedium', 'utmCampaign',
-  'visitorType', 'conversion',
+  'visitorType', 'conversion', 'prop',
 ] as const;
 
 export type FilterKey = (typeof FILTER_KEYS)[number];
@@ -63,7 +63,33 @@ export const FILTER_LABELS: Record<FilterKey, string> = {
   utmCampaign: 'UTM campaign',
   visitorType: 'Visitor',
   conversion: 'Conversion',
+  prop: 'Event property',
 };
+
+/**
+ * Filter values carry their operator as a prefix, matching the server parser:
+ * `!x` is not, `~x` contains, `!~x` does not contain, `a|b` any of.
+ */
+export const FILTER_OPERATORS = [
+  { value: '', label: 'is' },
+  { value: '!', label: 'is not' },
+  { value: '~', label: 'contains' },
+  { value: '!~', label: 'does not contain' },
+] as const;
+
+export function describeFilterValue(key: FilterKey, raw: string): string {
+  let v = raw;
+  let prefix = '';
+  if (key === 'prop') {
+    const at = v.indexOf(':');
+    if (at > 0) { prefix = `${v.slice(0, at)} `; v = v.slice(at + 1); }
+  }
+  const op = v.startsWith('!~') ? 'does not contain' : v.startsWith('!') ? 'is not' : v.startsWith('~') ? 'contains' : '';
+  v = v.replace(/^!?~?/, '');
+  const values = v.split('|').filter(Boolean);
+  const list = values.length > 1 ? `any of ${values.join(', ')}` : values[0] ?? '';
+  return `${prefix}${op ? `${op} ` : ''}${list}`;
+}
 
 const RANGE_KEYS = ['preset', 'from', 'to', 'granularity', 'compare'] as const;
 type RangeKey = (typeof RANGE_KEYS)[number];
@@ -80,6 +106,8 @@ export interface QueryState {
   setRange: (patch: Partial<Record<RangeKey, string>>) => void;
   setFilter: (key: FilterKey, value: string | null) => void;
   clearFilters: () => void;
+  /** Replace every filter at once, as one history entry (applying a saved segment). */
+  applyFilters: (filters: Record<string, string>) => void;
   /** Stable string for effect dependencies. */
   signature: string;
 }
@@ -160,11 +188,26 @@ export function useQueryState(): QueryState {
     );
   }, [setParams]);
 
+  const applyFilters = useCallback((values: Record<string, string>) => {
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        for (const key of FILTER_KEYS) {
+          const v = values[key];
+          if (v) next.set(key, v);
+          else next.delete(key);
+        }
+        return next;
+      },
+      { replace: false },
+    );
+  }, [setParams]);
+
   return {
     query,
     preset, from, to, granularity, compare,
     filters,
-    setRange, setFilter, clearFilters,
+    setRange, setFilter, clearFilters, applyFilters,
     signature: JSON.stringify(query),
   };
 }

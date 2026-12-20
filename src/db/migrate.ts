@@ -714,5 +714,15 @@ async function createFeatureTables(sql: Sql): Promise<void> {
 
     -- Scroll-depth goals store a percent, engaged-time goals a number of seconds.
     ALTER TABLE goals ADD COLUMN IF NOT EXISTS threshold INTEGER;
+
+    CREATE TABLE IF NOT EXISTS segments (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_id VARCHAR(24) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      name VARCHAR(80) NOT NULL,
+      filters JSONB NOT NULL,
+      created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_segments_project ON segments(project_id);
   `);
 }

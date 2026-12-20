@@ -13,7 +13,7 @@
 
 import { db } from '../db/index.js';
 import { sql, type SQL } from 'drizzle-orm';
-import { canUseRollups, sessionConditions, eventConditions, pathMatch, type Filters } from './filters.js';
+import { canUseRollups, sessionConditions, eventConditions, pathMatch, sessionViewed, type Filters } from './filters.js';
 import { addDays, coversWholeDays, densify, elapsedTodayWindows, pctChange, toDayRange, type DayRange, type Granularity, type ResolvedRange } from './time.js';
 
 type Row = Record<string, unknown>;
@@ -298,11 +298,7 @@ export async function pages(
       WHERE e.project_id = ${projectId} AND e.type = 'pageview' AND e.path IS NOT NULL
         AND s.started_at >= ${range.fromIso}::timestamptz AND s.started_at < ${range.toIso}::timestamptz
         AND ${sessionConditions({ ...filters, path: undefined })}
-        AND ${filters.path ? sql`EXISTS (
-          SELECT 1 FROM events pe
-          WHERE pe.project_id = s.project_id AND pe.session_id = s.session_id
-            AND pe.type = 'pageview' AND ${pathMatch(sql`pe.path`, filters.path)}
-        )` : sql`TRUE`}
+        AND ${filters.path ? sessionViewed(filters.path) : sql`TRUE`}
     ),
     pv AS (
       SELECT * FROM sequenced

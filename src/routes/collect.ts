@@ -34,6 +34,26 @@ const singleEvent = z.object({
   eid: z.string().max(64).nullish(),
 });
 
+/**
+ * Custom event properties come from site code we do not control. Cap them so
+ * one runaway call cannot bloat the events table or the property reports:
+ * 30 keys of up to 40 characters, scalar values, strings up to 500 characters.
+ * Nested values are kept as their JSON text.
+ */
+export function capProps(props: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!props) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(props).slice(0, 30)) {
+    const key = k.trim().slice(0, 40);
+    if (!key || v === undefined) continue;
+    if (v === null || typeof v === 'boolean') out[key] = v;
+    else if (typeof v === 'number') out[key] = Number.isFinite(v) ? v : null;
+    else if (typeof v === 'string') out[key] = v.slice(0, 500);
+    else out[key] = (JSON.stringify(v) ?? '').slice(0, 500);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 const payloadSchema = z.object({
   p: z.string().min(1).max(24),
   /** Durable visitor id from localStorage — only honoured in persistent mode. */
@@ -249,7 +269,7 @@ collect.post('/', async (c) => {
       utmCampaign: utm.campaign ?? null,
       utmTerm: utm.term ?? null,
       utmContent: utm.content ?? null,
-      payload: item.props ?? null,
+      payload: item.t === 'custom' ? capProps(item.props) : item.props ?? null,
       timestamp: ts.toISOString(),
     };
 
@@ -352,7 +372,7 @@ collect.post('/server', async (c) => {
     utmCampaign: null,
     utmTerm: null,
     utmContent: null,
-    payload: body.properties ?? null,
+    payload: capProps(body.properties),
     timestamp: ts.toISOString(),
   });
   if (!ok) return c.json({ error: 'Enqueue failed' }, 503);

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Calendar, ChevronDown, X, SlidersHorizontal } from 'lucide-react';
+import { Calendar, ChevronDown, X, SlidersHorizontal, Bookmark } from 'lucide-react';
+import { api } from '../api';
+import { useAsync } from '../lib/useReport';
 import {
-  PRESETS, GRANULARITIES, COMPARE_MODES, FILTER_LABELS,
+  PRESETS, GRANULARITIES, COMPARE_MODES, FILTER_LABELS, FILTER_OPERATORS, describeFilterValue,
   type QueryState, type FilterKey,
 } from '../lib/query-state';
 
@@ -125,25 +127,41 @@ export function DateRangePicker({ state, timezone }: { state: QueryState; timezo
  * Active segment filters as removable chips, plus a manual add control.
  * Most filters get applied by clicking a row in a table rather than typed here.
  */
-export function FilterBar({ state }: { state: QueryState }) {
+export function FilterBar({ state, projectId, canEdit = false }: { state: QueryState; projectId?: string; canEdit?: boolean }) {
   const [adding, setAdding] = useState(false);
   const [key, setKey] = useState<FilterKey>('path');
+  const [op, setOp] = useState<string>('');
   const [value, setValue] = useState('');
 
   function apply() {
-    if (value.trim()) state.setFilter(key, value.trim());
+    const v = value.trim();
+    if (v) {
+      // Property filters are key:value; the operator belongs on the value side.
+      if (key === 'prop') {
+        const at = v.indexOf(':');
+        if (at > 0) state.setFilter(key, `${v.slice(0, at).trim()}:${op}${v.slice(at + 1).trim()}`);
+      } else {
+        state.setFilter(key, `${op}${v}`);
+      }
+    }
     setValue('');
+    setOp('');
     setAdding(false);
   }
 
+  const segments = projectId ? <SegmentMenu projectId={projectId} state={state} canEdit={canEdit} /> : null;
+
   if (!state.filters.length && !adding) {
     return (
-      <button
-        onClick={() => setAdding(true)}
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-forest-muted hover:text-forest border border-dashed border-meadow-300 hover:border-meadow-400 rounded-full px-3 py-1.5 transition-colors"
-      >
-        <SlidersHorizontal className="w-3.5 h-3.5" /> Add filter
-      </button>
+      <>
+        <button
+          onClick={() => setAdding(true)}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-forest-muted hover:text-forest border border-dashed border-meadow-300 hover:border-meadow-400 rounded-full px-3 py-1.5 transition-colors"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" /> Add filter
+        </button>
+        {segments}
+      </>
     );
   }
 
@@ -155,7 +173,7 @@ export function FilterBar({ state }: { state: QueryState }) {
           className="inline-flex items-center gap-1.5 bg-forest text-white text-xs font-medium rounded-full pl-3 pr-1.5 py-1.5"
         >
           <span className="text-white/60">{FILTER_LABELS[f.key]}:</span>
-          <span className="max-w-[180px] truncate">{f.value}</span>
+          <span className="max-w-[220px] truncate" title={f.value}>{describeFilterValue(f.key, f.value)}</span>
           <button
             onClick={() => state.setFilter(f.key, null)}
             className="hover:bg-white/20 rounded-full p-0.5"
@@ -171,11 +189,20 @@ export function FilterBar({ state }: { state: QueryState }) {
           <select
             value={key}
             onChange={(e) => setKey(e.target.value as FilterKey)}
+            aria-label="Filter field"
             className="text-xs bg-transparent focus:outline-none text-forest-muted"
           >
             {(Object.keys(FILTER_LABELS) as FilterKey[]).map((k) => (
               <option key={k} value={k}>{FILTER_LABELS[k]}</option>
             ))}
+          </select>
+          <select
+            value={op}
+            onChange={(e) => setOp(e.target.value)}
+            aria-label="Filter operator"
+            className="text-xs bg-transparent focus:outline-none text-forest-muted"
+          >
+            {FILTER_OPERATORS.map((o) => <option key={o.label} value={o.value}>{o.label}</option>)}
           </select>
           <input
             autoFocus
@@ -185,8 +212,9 @@ export function FilterBar({ state }: { state: QueryState }) {
               if (e.key === 'Enter') apply();
               if (e.key === 'Escape') { setAdding(false); setValue(''); }
             }}
-            placeholder="value…"
-            className="text-xs w-32 bg-transparent focus:outline-none text-forest"
+            placeholder={key === 'prop' ? 'plan:pro' : key === 'path' ? '/blog/* or a|b' : 'value, or a|b for any of'}
+            aria-label="Filter value"
+            className="text-xs w-40 bg-transparent focus:outline-none text-forest"
           />
           <button onClick={apply} className="text-xs font-semibold text-meadow-600 px-2">Add</button>
         </span>
@@ -203,6 +231,102 @@ export function FilterBar({ state }: { state: QueryState }) {
         <button onClick={state.clearFilters} className="text-xs font-medium text-forest-muted hover:text-forest underline">
           Clear all
         </button>
+      )}
+      {segments}
+    </div>
+  );
+}
+
+interface Segment { id: string; name: string; filters: Record<string, string> }
+
+/** Saved segments: apply one in a click, or save the current filters under a name. */
+function SegmentMenu({ projectId, state, canEdit }: { projectId: string; state: QueryState; canEdit: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const list = useAsync(() => api.getSegments(projectId), [projectId]);
+  const segments: Segment[] = list.data?.segments ?? [];
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+
+  const current = Object.fromEntries(state.filters.map((f) => [f.key, f.value]));
+  const active = segments.find((s) => JSON.stringify(Object.entries(s.filters).sort()) === JSON.stringify(Object.entries(current).sort()));
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await api.createSegment(projectId, { name: name.trim(), filters: current });
+      setName('');
+      list.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the segment');
+    }
+  }
+
+  async function remove(id: string) {
+    try {
+      await api.deleteSegment(projectId, id);
+      list.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete the segment');
+    }
+  }
+
+  if (!segments.length && !(canEdit && state.filters.length)) return null;
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-forest-muted hover:text-forest border border-meadow-300 rounded-full px-3 py-1.5 bg-white"
+      >
+        <Bookmark className="w-3.5 h-3.5" /> {active ? active.name : 'Segments'} <ChevronDown className="w-3 h-3" />
+      </button>
+      {open && (
+        <div className="absolute z-40 mt-2 w-72 bg-white border border-meadow-200 rounded-xl shadow-lg p-2 space-y-1">
+          {segments.length === 0 && <p className="text-xs text-forest-muted px-2 py-1">No saved segments yet.</p>}
+          {segments.map((s) => (
+            <div key={s.id} className="flex items-center gap-1 rounded-lg hover:bg-meadow-50">
+              <button
+                type="button"
+                onClick={() => { state.applyFilters(s.filters); setOpen(false); }}
+                className="flex-1 text-left px-2 py-1.5 text-xs text-forest"
+                title={Object.entries(s.filters).map(([k, v]) => `${FILTER_LABELS[k as FilterKey] ?? k}: ${describeFilterValue(k as FilterKey, v)}`).join('\n')}
+              >
+                {s.name}
+              </button>
+              {canEdit && (
+                <button type="button" onClick={() => remove(s.id)} aria-label={`Delete segment ${s.name}`} className="p-1 text-forest-muted hover:text-red-600">
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          ))}
+          {canEdit && state.filters.length > 0 && !active && (
+            <form onSubmit={save} className="flex gap-1 border-t border-meadow-100 pt-2 mt-1">
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={80}
+                required
+                placeholder="Save current filters as…"
+                aria-label="Segment name"
+                className="flex-1 text-xs border border-meadow-200 rounded-lg px-2 py-1"
+              />
+              <button className="text-xs font-semibold text-white bg-forest rounded-lg px-2">Save</button>
+            </form>
+          )}
+          {error && <p className="text-xs text-red-600 px-2">{error}</p>}
+        </div>
       )}
     </div>
   );

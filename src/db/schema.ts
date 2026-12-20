@@ -495,6 +495,19 @@ export const annotations = pgTable('annotations', {
   projectDayIdx: index('idx_annotations_project_day').on(t.projectId, t.day),
 }));
 
+/** A named, reusable set of dashboard filters ("Mobile visitors from ads"). */
+export const segments = pgTable('segments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: varchar('project_id', { length: 24 }).notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 80 }).notNull(),
+  /** Filter query params, exactly as the dashboard URL carries them. */
+  filters: jsonb('filters').$type<Record<string, string>>().notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  projectIdx: index('idx_segments_project').on(t.projectId),
+}));
+
 // ═══════════════════════════════════════════════════════════
 // RELATIONS
 // ═══════════════════════════════════════════════════════════

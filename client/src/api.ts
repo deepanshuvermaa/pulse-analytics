@@ -137,6 +137,10 @@ export const api = {
     json(`/analytics/${id}/errors/${fingerprint}/resolve?resolved=${resolved}`, { method: 'POST' }),
   heatmap: (id: string, path: string, q: Query = {}) =>
     json(`/analytics/${id}/heatmap${toQueryString({ ...q, path })}`),
+  eventProperties: (id: string, name: string, q: Query = {}) =>
+    json(`/analytics/${id}/events/${encodeURIComponent(name)}/properties${toQueryString(q)}`),
+  eventPropertyBreakdown: (id: string, name: string, prop: string, q: Query = {}) =>
+    json(`/analytics/${id}/events/${encodeURIComponent(name)}/breakdown${toQueryString({ ...q, prop })}`),
   sessions: (id: string, q: Query = {}) => json(`/analytics/${id}/sessions${toQueryString(q)}`),
   sessionTimeline: (id: string, sessionId: string) => json(`/analytics/${id}/sessions/${encodeURIComponent(sessionId)}`),
   scrollmap: (id: string, path: string, q: Query = {}) =>
@@ -159,6 +163,10 @@ export const api = {
   createGoal: (id: string, data: unknown) => json(`/goals/${id}`, { method: 'POST', body: JSON.stringify(data) }),
   deleteGoal: (id: string, goalId: string) => json(`/goals/${id}/${goalId}`, { method: 'DELETE' }),
   goalReport: (id: string, q: Query = {}) => json(`/goals/${id}/report${toQueryString(q)}`),
+  getSegments: (id: string) => json(`/segments/${id}`),
+  createSegment: (id: string, data: { name: string; filters: Record<string, string> }) =>
+    json(`/segments/${id}`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteSegment: (id: string, segmentId: string) => json(`/segments/${id}/${segmentId}`, { method: 'DELETE' }),
   getAnnotations: (id: string, q: Query = {}) => json(`/annotations/${id}${toQueryString(q)}`),
   createAnnotation: (id: string, data: { day: string; text: string; color?: string }) =>
     json(`/annotations/${id}`, { method: 'POST', body: JSON.stringify(data) }),
