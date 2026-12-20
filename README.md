@@ -25,7 +25,7 @@ npm run dev
 npx vite
 ```
 
-Set `IDENTITY_PEPPER` in production before deploy. Use the current `JWT_SECRET` value the first time, or every visitor id changes.
+Set `IDENTITY_PEPPER` in production. Without it the server hashes visitor ids with `JWT_SECRET` and logs a warning, so rotating the JWT secret would reset every visitor. On an existing deployment, set it to the current `JWT_SECRET` value, or every visitor id changes.
 
 ## Architecture
 

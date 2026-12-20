@@ -63,10 +63,12 @@ export const env = {
   /**
    * Server-side secret mixed into the daily visitor salt. Rotating this
    * invalidates all cookieless visitor identities immediately.
+   *
+   * Deployments that predate this variable hashed with JWT_SECRET, so that stays
+   * the fallback. Requiring it outright crash-looped an existing service on
+   * upgrade, and any other value would change every visitor id.
    */
-  IDENTITY_PEPPER: NODE_ENV === 'production'
-    ? required('IDENTITY_PEPPER')
-    : (process.env.IDENTITY_PEPPER || process.env.JWT_SECRET || ''),
+  IDENTITY_PEPPER: process.env.IDENTITY_PEPPER || process.env.JWT_SECRET || '',
 
   /** Ingest pipeline. */
   INGEST_STREAM: 'pulse:events',
@@ -131,4 +133,11 @@ if (missing.length) {
       `\n\nSet ${missing.length > 1 ? 'them' : 'it'} in your deployment environment and redeploy.\n`,
   );
   process.exit(1);
+}
+
+if (env.IS_PROD && !process.env.IDENTITY_PEPPER) {
+  console.warn(
+    'WARN: IDENTITY_PEPPER is not set, so visitor ids are hashed with JWT_SECRET and rotating it resets every visitor. ' +
+      'Set IDENTITY_PEPPER to the current JWT_SECRET value to decouple them.',
+  );
 }
