@@ -184,6 +184,36 @@ describe('tracker semantics', () => {
     expect(end?.props).toMatchObject({ seen_pct: 25, vh: 1000, dh: 4000, scroll_depth: 0 });
   });
 
+  it('summarises time, refocus, validation and edits per form field, without values', async () => {
+    document.body.innerHTML = '<form id="signup"><input name="email" required><input name="company"></form>';
+    install();
+    const email = document.querySelector<HTMLInputElement>('input[name="email"]')!;
+    const company = document.querySelector<HTMLInputElement>('input[name="company"]')!;
+    email.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    vi.advanceTimersByTime(4000);
+    email.value = 'secret@example.com';
+    email.dispatchEvent(new Event('input', { bubbles: true }));
+    email.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    company.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    vi.advanceTimersByTime(1000);
+    email.dispatchEvent(new Event('invalid'));
+    email.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    window.dispatchEvent(new Event('pagehide'));
+
+    const sent = await sentEvents(fetchMock, beaconMock);
+    const abandon = sent.find((e) => e.t === 'form_abandon');
+    expect(abandon?.props).toMatchObject({
+      form: 'signup',
+      last_field: 'email',
+      fields: [
+        { f: 'email', ms: 4000, n: 2, inv: 1, ch: true },
+        { f: 'company', ms: 1000, n: 1, inv: 0, ch: false },
+      ],
+    });
+    expect(JSON.stringify(sent)).not.toContain('secret@example.com');
+    document.body.innerHTML = '';
+  });
+
   it('flags a 404 from the navigation response status', async () => {
     const original = performance.getEntriesByType;
     performance.getEntriesByType = ((type: string) =>

@@ -23,6 +23,7 @@ import { ensureFreshRollup } from '../workers/rollup.js';
 import { eventConditions } from '../lib/filters.js';
 import { interactions, scrollMap } from '../lib/interactions.js';
 import { activeUsers } from '../lib/active-users.js';
+import { formsOverview, formFieldReport } from '../lib/form-fields.js';
 import { attribution, ATTRIBUTION_DIMENSIONS, type AttributionDimension } from '../lib/attribution.js';
 import { eventProperties, eventPropertyBreakdown, PROP_KEY } from '../lib/event-props.js';
 import { listSessions, sessionTimeline, SESSION_FLAGS, type SessionFlag } from '../lib/sessions-explorer.js';
@@ -293,6 +294,26 @@ analytics.get('/:projectId/attribution', async (c) => {
   const data = await cached(keyFor('attribution', { dimension, lookbackDays, goal: goalId ?? 'any' }), await rangeCacheOpen(project.id, range), () =>
     attribution(project.id, range, filters, project.identityMode, { goalId, dimension, lookbackDays }));
   return c.json({ ...meta(range, filters), goalId: goalId ?? null, ...data });
+});
+
+/** Every form with starts, submits, abandons and completion time. */
+analytics.get('/:projectId/forms', async (c) => {
+  const project = c.get('project');
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('forms'), await rangeCacheOpen(project.id, range), () =>
+    formsOverview(project.id, range, filters));
+  return c.json({ ...meta(range, filters), data });
+});
+
+/** Field-level analytics for one form: time, refocus, validation errors, drop-off. */
+analytics.get('/:projectId/forms/fields', async (c) => {
+  const project = c.get('project');
+  const form = (c.req.query('form') ?? '').slice(0, 300);
+  if (!form) return c.json({ error: 'form query parameter is required' }, 400);
+  const { range, filters, keyFor } = context(c, project);
+  const data = await cached(keyFor('form-fields', { form }), await rangeCacheOpen(project.id, range), () =>
+    formFieldReport(project.id, range, filters, form));
+  return c.json({ ...meta(range, filters), form, data });
 });
 
 /** Why a cohort fails to convert, without picking a specific exit page first. */

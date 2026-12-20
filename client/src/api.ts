@@ -142,6 +142,8 @@ export const api = {
   eventPropertyBreakdown: (id: string, name: string, prop: string, q: Query = {}) =>
     json(`/analytics/${id}/events/${encodeURIComponent(name)}/breakdown${toQueryString({ ...q, prop })}`),
   attribution: (id: string, q: Query = {}) => json(`/analytics/${id}/attribution${toQueryString(q)}`),
+  formFields: (id: string, form: string, q: Query = {}) =>
+    json(`/analytics/${id}/forms/fields${toQueryString({ ...q, form })}`),
   sessions: (id: string, q: Query = {}) => json(`/analytics/${id}/sessions${toQueryString(q)}`),
   sessionTimeline: (id: string, sessionId: string) => json(`/analytics/${id}/sessions/${encodeURIComponent(sessionId)}`),
   scrollmap: (id: string, path: string, q: Query = {}) =>

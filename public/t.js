@@ -528,46 +528,110 @@
   }
 
   // ── Forms ─────────────────────────────────────────────────
-  // Which field they were on when they gave up is the actionable part.
+  // Which field they were on when they gave up is the actionable part. Per
+  // field we keep focus time, refocus count, validation failures and whether
+  // it was edited. Field names only: values never leave the page.
 
-  var formState = { started: false, submitted: false, name: null, lastField: null, fieldCount: 0 };
+  var MAX_FIELDS = 30;
+  var formState;
 
   function resetFormState() {
-    formState = { started: false, submitted: false, name: null, lastField: null, fieldCount: 0 };
+    formState = {
+      started: false, submitted: false, name: null, lastField: null, fieldCount: 0,
+      fields: {}, order: [], current: null, focusAt: 0
+    };
+  }
+  resetFormState();
+
+  function fieldStats(name) {
+    var f = formState.fields[name];
+    if (!f) {
+      if (formState.order.length >= MAX_FIELDS) return null;
+      f = formState.fields[name] = { ms: 0, n: 0, inv: 0, ch: false };
+      formState.order.push(name);
+    }
+    return f;
+  }
+
+  function closeField() {
+    if (!formState.current) return;
+    var f = formState.fields[formState.current];
+    if (f) f.ms += Math.min(Date.now() - formState.focusAt, 10 * 60 * 1000);
+    formState.current = null;
+  }
+
+  function fieldSummary() {
+    closeField();
+    return formState.order.map(function (name) {
+      var f = formState.fields[name];
+      return { f: name, ms: f.ms, n: f.n, inv: f.inv, ch: f.ch };
+    });
+  }
+
+  function isFormField(el) {
+    if (!el || !el.tagName) return false;
+    var tag = el.tagName.toLowerCase();
+    if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return false;
+    return el.type !== 'hidden' && el.type !== 'submit' && el.type !== 'button';
   }
 
   function fieldName(el) {
     return el.getAttribute('name') || el.getAttribute('id') || el.getAttribute('placeholder') || el.type || 'unnamed';
   }
 
-  function formNameOf(el) {
-    var form = el.form || (el.closest ? el.closest('form') : null);
-    if (!form) return '(no form)';
+  function formLabel(form) {
+    if (!form || !form.getAttribute) return '(no form)';
     return form.getAttribute('name') || form.getAttribute('id') || form.getAttribute('action') || '(unnamed form)';
+  }
+
+  function formNameOf(el) {
+    return formLabel(el.form || (el.closest ? el.closest('form') : null));
   }
 
   function onFocusIn(event) {
     var el = event.target;
-    if (!el.tagName) return;
-    var tag = el.tagName.toLowerCase();
-    if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return;
-    if (el.type === 'hidden' || el.type === 'submit') return;
+    if (!isFormField(el)) return;
 
     if (!formState.started) {
       formState.started = true;
       formState.name = formNameOf(el);
       track('form_start', { form: formState.name, first_field: fieldName(el) });
     }
-    formState.lastField = fieldName(el);
+    var name = fieldName(el);
+    closeField();
+    var f = fieldStats(name);
+    if (f) {
+      f.n++;
+      formState.current = name;
+      formState.focusAt = Date.now();
+    }
+    formState.lastField = name;
     formState.fieldCount++;
   }
 
+  function onFocusOut(event) {
+    if (isFormField(event.target) && formState.current === fieldName(event.target)) closeField();
+  }
+
+  function onFieldInput(event) {
+    if (!isFormField(event.target)) return;
+    var f = formState.fields[fieldName(event.target)];
+    if (f) f.ch = true;
+  }
+
+  // `invalid` does not bubble, so it is caught in the capture phase.
+  function onInvalid(event) {
+    if (!isFormField(event.target)) return;
+    var f = fieldStats(fieldName(event.target));
+    if (f) f.inv++;
+  }
+
   function onSubmit(event) {
-    var form = event.target;
     formState.submitted = true;
     track('form_submit', {
-      form: form && form.getAttribute ? (form.getAttribute('name') || form.getAttribute('id') || '(unnamed form)') : '(unnamed form)',
-      fields_touched: formState.fieldCount
+      form: formLabel(event.target),
+      fields_touched: formState.fieldCount,
+      fields: fieldSummary()
     });
   }
 
@@ -575,7 +639,8 @@
     track('form_abandon', {
       form: formState.name,
       last_field: formState.lastField,
-      fields_touched: formState.fieldCount
+      fields_touched: formState.fieldCount,
+      fields: fieldSummary()
     });
     formState.started = false;
   }
@@ -729,6 +794,10 @@
   document.addEventListener('click', onClick, true);
   document.addEventListener('auxclick', onAuxClick, true);
   document.addEventListener('focusin', onFocusIn, true);
+  document.addEventListener('focusout', onFocusOut, true);
+  document.addEventListener('input', onFieldInput, true);
+  document.addEventListener('change', onFieldInput, true);
+  document.addEventListener('invalid', onInvalid, true);
   document.addEventListener('submit', onSubmit, true);
   window.addEventListener('error', onError);
   window.addEventListener('unhandledrejection', onRejection);
@@ -757,6 +826,10 @@
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('auxclick', onAuxClick, true);
     document.removeEventListener('focusin', onFocusIn, true);
+    document.removeEventListener('focusout', onFocusOut, true);
+    document.removeEventListener('input', onFieldInput, true);
+    document.removeEventListener('change', onFieldInput, true);
+    document.removeEventListener('invalid', onInvalid, true);
     document.removeEventListener('submit', onSubmit, true);
     window.removeEventListener('error', onError);
     window.removeEventListener('unhandledrejection', onRejection);

@@ -106,6 +106,7 @@ export default function Behaviour({ projectId, state }: { projectId: string; sta
       </Panel>
 
       <FormAbandonment data={frustration.data?.forms} />
+      <FormFields projectId={projectId} state={state} />
     </div>
   );
 }
@@ -354,6 +355,67 @@ function FormAbandonment({ data }: { data: any }) {
           { key: 'abandons', header: 'Abandons', align: 'right', render: (r: any) => formatNumber(r.abandons) },
         ]}
       />
+    </Panel>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+
+interface FormRow { form: string; starts: number; submits: number; abandons: number; completionRate: number; avgCompleteSec: number | null }
+interface FieldRow { field: string; interactions: number; avgTimeSec: number; refocusRate: number; invalidRate: number; leftBlankRate: number; dropoffs: number }
+
+/** Field by field: where people slow down, get rejected, skip, or give up. */
+function FormFields({ projectId, state }: { projectId: string; state: QueryState }) {
+  const forms = useReport<{ data: FormRow[] }>(projectId, 'forms', state.query);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const list = forms.data?.data ?? [];
+  const form = chosen && list.some((f) => f.form === chosen) ? chosen : list[0]?.form ?? null;
+  const fields = useAsync(
+    () => (form ? api.formFields(projectId, form, state.query) : Promise.resolve({ data: [] })),
+    [projectId, form, state.signature],
+  );
+
+  if (forms.error) return <ErrorNote message={forms.error} onRetry={forms.reload} />;
+  if (!list.length) return null;
+  const rows: FieldRow[] = fields.data?.data ?? [];
+  const worstDrop = Math.max(0, ...rows.map((r) => r.dropoffs));
+
+  return (
+    <Panel
+      title="Form fields"
+      action={
+        <select value={form ?? ''} onChange={(e) => setChosen(e.target.value)} aria-label="Form"
+          className="text-xs bg-meadow-50 border border-meadow-200 rounded-lg px-2 py-1 focus:outline-none">
+          {list.map((f) => <option key={f.form} value={f.form}>{f.form}</option>)}
+        </select>
+      }
+    >
+      {(() => {
+        const f = list.find((x) => x.form === form);
+        return f ? (
+          <div className="p-5 grid grid-cols-2 lg:grid-cols-4 gap-4 border-b border-meadow-100">
+            <StatCard label="Started" value={f.starts} />
+            <StatCard label="Submitted" value={f.submits} />
+            <StatCard label="Completion" value={f.completionRate} suffix="%" />
+            <StatCard label="Time to complete" value={f.avgCompleteSec === null ? '—' : `${f.avgCompleteSec}s`} hint="Total focused time across fields, for submitted forms" />
+          </div>
+        ) : null;
+      })()}
+      {fields.loading && !fields.data ? <Spinner /> : (
+        <DataTable
+          rows={rows}
+          keyOf={(r) => r.field}
+          empty={<EmptyState title="No field data yet" hint="Field timings are recorded by the current tracker when a form is submitted or abandoned." />}
+          columns={[
+            { key: 'field', header: 'Field', render: (r) => <code className="text-xs">{r.field}</code> },
+            { key: 'time', header: 'Avg time', align: 'right', render: (r) => `${r.avgTimeSec}s` },
+            { key: 'refocus', header: 'Refocused', align: 'right', render: (r) => `${r.refocusRate}%` },
+            { key: 'invalid', header: 'Rejected', align: 'right', render: (r) => <Pill tone={r.invalidRate >= 10 ? 'bad' : 'neutral'}>{r.invalidRate}%</Pill> },
+            { key: 'blank', header: 'Left blank', align: 'right', render: (r) => `${r.leftBlankRate}%` },
+            { key: 'drop', header: 'Gave up here', align: 'right', render: (r) => <Pill tone={r.dropoffs && r.dropoffs === worstDrop ? 'warn' : 'neutral'}>{formatNumber(r.dropoffs)}</Pill> },
+          ]}
+        />
+      )}
     </Panel>
   );
 }
