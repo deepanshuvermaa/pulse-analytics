@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { serve } from '@hono/node-server';
+import { bodyLimit } from 'hono/body-limit';
 import { env } from './config.js';
 import { initDB, closeDB } from './db/index.js';
 import { connectRedis, redis, redisBlocking } from './lib/redis.js';
@@ -60,6 +61,14 @@ app.use('/api/*', async (c, next) => {
     origin: env.IS_PROD ? env.CORS_ORIGIN : '*',
     credentials: true,
   })(c, next);
+});
+
+// Bound every API body before it is parsed and validated. The collector sets
+// tighter limits per route; bulk lead imports (500 rows) need more room.
+app.use('/api/*', async (c, next) => {
+  if (c.req.path.startsWith('/api/collect')) return next();
+  const maxSize = c.req.path.startsWith('/api/leads') ? 8 * 1024 * 1024 : 1024 * 1024;
+  return bodyLimit({ maxSize, onError: (ctx) => ctx.json({ error: 'Request body too large' }, 413) })(c, next);
 });
 
 // Tracker script — cached hard, served to any origin.

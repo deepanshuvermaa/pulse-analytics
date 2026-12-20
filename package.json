@@ -16,15 +16,15 @@
     "repair:history": "tsx scripts/repair-history.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.11.0",
+    "@hono/node-server": "^2.1.11",
     "@rrweb/record": "2.3.1",
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.31.0",
-    "hono": "^4.4.0",
+    "hono": "^4.13.23",
     "ioredis": "^5.4.1",
     "jose": "^5.4.0",
-    "nanoid": "^5.0.7",
+    "nanoid": "^5.1.16",
     "nodemailer": "10.6.8",
     "postgres": "^3.4.4",
     "ua-parser-js": "^1.0.38",
