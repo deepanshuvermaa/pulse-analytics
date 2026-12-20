@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, LogOut, Sparkles, RefreshCw } from 'lucide-react';
 import { api } from '../api';
@@ -7,26 +7,31 @@ import { useQueryState } from '../lib/query-state';
 import { DateRangePicker, FilterBar } from '../components/RangeControls';
 import { AiExportMenu } from '../components/AiExportMenu';
 import { ErrorNote, Spinner } from '../components/ui';
-import Overview from '../components/tabs/Overview';
-import Behaviour from '../components/tabs/Behaviour';
-import Funnels from '../components/tabs/Funnels';
-import Settings from '../components/tabs/Settings';
-import Heatmap from '../components/tabs/Heatmap';
-import Goals from '../components/tabs/Goals';
-import Alerts from '../components/tabs/Alerts';
-import Revenue from '../components/tabs/Revenue';
-import Leads from '../components/tabs/Leads';
-import Hunts from '../components/tabs/Hunts';
-import Sites from '../components/tabs/Sites';
-import Interactions from '../components/tabs/Interactions';
-import ActiveUsers from '../components/tabs/ActiveUsers';
-import Sessions from '../components/tabs/Sessions';
-import Events from '../components/tabs/Events';
-import Experiments from '../components/tabs/Experiments';
-import Surveys from '../components/tabs/Surveys';
-import Explore from '../components/tabs/Explore';
-import Dashboards from '../components/tabs/Dashboards';
-import { Pages, Sources, Performance, Errors, Retention } from '../components/tabs/Reports';
+// Tabs load on first open, so the dashboard shell does not ship every report up front.
+const Overview = lazy(() => import('../components/tabs/Overview'));
+const Behaviour = lazy(() => import('../components/tabs/Behaviour'));
+const Funnels = lazy(() => import('../components/tabs/Funnels'));
+const Settings = lazy(() => import('../components/tabs/Settings'));
+const Heatmap = lazy(() => import('../components/tabs/Heatmap'));
+const Goals = lazy(() => import('../components/tabs/Goals'));
+const Alerts = lazy(() => import('../components/tabs/Alerts'));
+const Revenue = lazy(() => import('../components/tabs/Revenue'));
+const Leads = lazy(() => import('../components/tabs/Leads'));
+const Hunts = lazy(() => import('../components/tabs/Hunts'));
+const Sites = lazy(() => import('../components/tabs/Sites'));
+const Interactions = lazy(() => import('../components/tabs/Interactions'));
+const ActiveUsers = lazy(() => import('../components/tabs/ActiveUsers'));
+const Sessions = lazy(() => import('../components/tabs/Sessions'));
+const Events = lazy(() => import('../components/tabs/Events'));
+const Experiments = lazy(() => import('../components/tabs/Experiments'));
+const Surveys = lazy(() => import('../components/tabs/Surveys'));
+const Explore = lazy(() => import('../components/tabs/Explore'));
+const Dashboards = lazy(() => import('../components/tabs/Dashboards'));
+const Pages = lazy(() => import('../components/tabs/Reports').then((m) => ({ default: m.Pages })));
+const Sources = lazy(() => import('../components/tabs/Reports').then((m) => ({ default: m.Sources })));
+const Performance = lazy(() => import('../components/tabs/Reports').then((m) => ({ default: m.Performance })));
+const Errors = lazy(() => import('../components/tabs/Reports').then((m) => ({ default: m.Errors })));
+const Retention = lazy(() => import('../components/tabs/Reports').then((m) => ({ default: m.Retention })));
 
 const TABS = [
   { key: 'overview', label: 'Overview' },
@@ -141,6 +146,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
         ))}
       </div>
 
+      <Suspense fallback={<Spinner />}>
       <div key={`${tab}-${reloadKey}`}>
         {tab === 'overview' && <Overview projectId={id} state={state} identityMode={project.identityMode} canEdit={canEdit} />}
         {tab === 'dashboards' && <Dashboards projectId={id} state={state} canEdit={canEdit} />}
@@ -179,6 +185,7 @@ export default function Dashboard({ user, onLogout }: { user: any; onLogout: () 
           />
         )}
       </div>
+      </Suspense>
     </Shell>
   );
 }

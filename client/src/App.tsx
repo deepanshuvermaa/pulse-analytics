@@ -1,14 +1,16 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { api } from './api';
-import Landing from './pages/Landing';
-import Auth from './pages/Auth';
-import Projects from './pages/Projects';
-import Dashboard from './pages/Dashboard';
-import CreateProject from './pages/CreateProject';
-import Admin from './pages/Admin';
-import Share from './pages/Share';
-import Reset from './pages/Reset';
+
+// Each page is its own chunk: the landing page should not download the dashboard.
+const Landing = lazy(() => import('./pages/Landing'));
+const Auth = lazy(() => import('./pages/Auth'));
+const Projects = lazy(() => import('./pages/Projects'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const CreateProject = lazy(() => import('./pages/CreateProject'));
+const Admin = lazy(() => import('./pages/Admin'));
+const Share = lazy(() => import('./pages/Share'));
+const Reset = lazy(() => import('./pages/Reset'));
 
 export default function App() {
   const [user, setUser] = useState<any>(null);
@@ -42,6 +44,7 @@ export default function App() {
   if (loading) return null;
 
   return (
+    <Suspense fallback={null}>
     <Routes>
       {/* Public shared dashboards need no session at all. */}
       <Route path="/share/:slug" element={<Share />} />
@@ -53,8 +56,7 @@ export default function App() {
       <Route path="/dashboard/:id" element={user ? <Dashboard user={user} onLogout={handleLogout} /> : <Navigate to="/login" />} />
       <Route path="/create-project" element={user ? <CreateProject user={user} /> : <Navigate to="/login" />} />
       <Route path="/admin" element={user?.role === 'admin' ? <Admin onLogout={handleLogout} /> : <Navigate to="/" />} />
-      <Route path="/dashboard/:id" element={user ? <Dashboard user={user} onLogout={handleLogout} /> : <Navigate to="/login" />} />
-      <Route path="/admin" element={user?.role === 'admin' ? <Admin onLogout={handleLogout} /> : <Navigate to="/" />} />
     </Routes>
+    </Suspense>
   );
 }
